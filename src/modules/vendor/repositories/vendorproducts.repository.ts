@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { VendorProfileModel } from "../../vendorprofile/models/vendorprofile.model.js";
 import { ProductModel } from "../../product/models/product.model.js";
 import { isProductAvailableNow } from "../utils/timetominutes.util.js";
+import { escapeRegex } from "../../product/utils/productsearch.util.js";
 
 export class VendorProductsRepository {
     async findVendorWithProducts(
@@ -29,11 +30,14 @@ export class VendorProductsRepository {
             isActive: true,
         };
 
-        if (search) {
-            productFilter.name = {
-                $regex: search,
-                $options: "i",
-            };
+        if (search?.trim()) {
+            const searchRegex = new RegExp(escapeRegex(search.trim()), "i");
+            productFilter.$or = [
+                { name: searchRegex },
+                { searchKeywords: searchRegex },
+                { description: searchRegex },
+                { slug: searchRegex },
+            ];
         }
 
         console.log(category);

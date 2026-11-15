@@ -30,4 +30,5 @@ export const createProductSchema = z.object({
     minQty: z.number().optional(),
     slug: z.string().min(2),
     gst: z.any().optional(),
+    searchKeywords: z.union([z.array(z.string()), z.string()]).optional(),
 });

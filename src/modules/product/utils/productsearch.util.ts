@@ -189,3 +189,22 @@ export function getSearchTerms(
 
     return Array.from(terms);
 }
+
+export function normalizeSearchKeywords(keywords: any): string[] {
+    if (!keywords) return [];
+    let list: string[] = [];
+    if (Array.isArray(keywords)) {
+        list = keywords.flatMap((item) =>
+            typeof item === "string" ? item.split(",") : []
+        );
+    } else if (typeof keywords === "string") {
+        list = keywords.split(",");
+    }
+    return Array.from(
+        new Set(
+            list
+                .map((k) => (typeof k === "string" ? k.trim().toLowerCase() : ""))
+                .filter((k) => k.length > 0)
+        )
+    );
+}

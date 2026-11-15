@@ -659,7 +659,6 @@ orderVendorSchema.index({ vendor: 1, sellerStatus: 1, createdAt: -1 });
 orderVendorSchema.index({ vendor: 1, status: 1, createdAt: -1 });
 orderVendorSchema.index({ driver: 1, deliveryStatus: 1, createdAt: -1 });
 orderVendorSchema.index({ deliveryStatus: 1, createdAt: -1 });
-orderVendorSchema.index({ vendorOrderNumber: 1 }, { unique: true });
 
 export const OrderVendorModel: Model<IOrderVendorDocument> =
     mongoose.model<IOrderVendorDocument>("OrderVendor", orderVendorSchema);

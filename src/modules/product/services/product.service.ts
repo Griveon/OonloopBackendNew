@@ -11,6 +11,7 @@ import {
     type IAdditionalHandlingConfig,
 } from "../utils/pricing.util.js";
 import { isProductAvailableNow } from "../../vendor/utils/timetominutes.util.js";
+import { normalizeSearchKeywords } from "../utils/productsearch.util.js";
 import mongoose from "mongoose";
 import { appCache } from "../../../utils/cache.util.js";
 
@@ -222,6 +223,7 @@ export class ProductService {
             images: safeImages,
             videos: safeVideos,
             variants: safeVariants,
+            searchKeywords: normalizeSearchKeywords(data.searchKeywords),
             ...(rootCustomerSellingPrice !== undefined ? { customerSellingPrice: rootCustomerSellingPrice } : {}),
             ...(rootProductHandlingCharges !== undefined ? { productHandlingCharges: rootProductHandlingCharges } : {}),
             ...(rootProductHandling !== undefined ? { productHandling: rootProductHandling } : {}),
@@ -313,6 +315,10 @@ export class ProductService {
 
         if (data.availability) {
             updatePayload.availability = this.normalizeAvailability(data);
+        }
+
+        if (data.searchKeywords !== undefined) {
+            updatePayload.searchKeywords = normalizeSearchKeywords(data.searchKeywords);
         }
 
         // Remove array fields — handled separately below

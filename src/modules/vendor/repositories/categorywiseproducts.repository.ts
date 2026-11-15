@@ -558,10 +558,20 @@ export class CategoryProductsRepository {
          */
 
         if (search?.trim()) {
-            match.name = {
-                $regex: search.trim(),
-                $options: "i",
-            };
+            const searchRegex = new RegExp(escapeRegex(search.trim()), "i");
+            const searchConditions = [
+                { name: searchRegex },
+                { searchKeywords: searchRegex },
+                { description: searchRegex },
+            ];
+
+            if (match.$or) {
+                match.$and = match.$and || [];
+                match.$and.push({ $or: match.$or }, { $or: searchConditions });
+                delete match.$or;
+            } else {
+                match.$or = searchConditions;
+            }
         }
 
         /*

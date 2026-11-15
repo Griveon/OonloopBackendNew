@@ -69,14 +69,116 @@ export class ManualDeliveryDistanceService {
     }
 
     /**
-     * Attempts to query a road routing provider (e.g. OSRM or Google Maps Distance Matrix)
+     * Attempts to query a road routing provider (Google Maps first priority, then OSRM).
      * Returns meters if successful, or null if unconfigured/failed.
      */
     async calculateRoadDistanceMeters(
         origin: ICoordinates,
         destination: ICoordinates
     ): Promise<{ meters: number; provider: string } | null> {
-        // 1. Try OSRM / Custom Routing API if configured
+        // 1. FIRST PRIORITY: Google Maps APIs
+        const googleApiKey = process.env.GOOGLE_MAPS_API_KEY;
+
+        if (googleApiKey) {
+            // 1a. Try Google Routes API (Modern, recommended by Google for new projects)
+            try {
+                const routesUrl = `https://routes.googleapis.com/directions/v2:computeRoutes?key=${encodeURIComponent(googleApiKey)}`;
+                const routesResponse = await axios.post(
+                    routesUrl,
+                    {
+                        origin: {
+                            location: {
+                                latLng: {
+                                    latitude: origin.latitude,
+                                    longitude: origin.longitude,
+                                },
+                            },
+                        },
+                        destination: {
+                            location: {
+                                latLng: {
+                                    latitude: destination.latitude,
+                                    longitude: destination.longitude,
+                                },
+                            },
+                        },
+                        travelMode: "DRIVE",
+                    },
+                    {
+                        headers: {
+                            "Content-Type": "application/json",
+                            "X-Goog-Api-Key": googleApiKey,
+                            "X-Goog-FieldMask": "routes.distanceMeters",
+                        },
+                        timeout: 3500,
+                    }
+                );
+
+                const distanceMeters =
+                    routesResponse.data?.routes?.[0]?.distanceMeters;
+
+                if (typeof distanceMeters === "number" && distanceMeters >= 0) {
+                    return {
+                        meters: Math.round(distanceMeters),
+                        provider: "google_routes",
+                    };
+                }
+            } catch (err: any) {
+                const errMsg =
+                    err.response?.data?.error?.message || err.message;
+                if (errMsg && !errMsg.includes("timeout")) {
+                    console.warn(
+                        `[ManualDeliveryDistanceService] Google Routes API warning: ${errMsg}`
+                    );
+                }
+            }
+
+            // 1b. Try Google Distance Matrix API (Legacy fallback)
+            try {
+                const url = `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${origin.latitude},${origin.longitude}&destinations=${destination.latitude},${destination.longitude}&key=${googleApiKey}`;
+                const response = await axios.get(url, { timeout: 3500 });
+
+                if (response.data?.status === "OK") {
+                    const element = response.data?.rows?.[0]?.elements?.[0];
+                    if (
+                        element &&
+                        element.status === "OK" &&
+                        element.distance?.value
+                    ) {
+                        return {
+                            meters: Math.round(element.distance.value),
+                            provider: "google_distance_matrix",
+                        };
+                    }
+                } else if (response.data?.error_message) {
+                    console.warn(
+                        `[ManualDeliveryDistanceService] Google Distance Matrix warning: ${response.data.error_message}`
+                    );
+                }
+            } catch (err: any) {
+                // Silently fall through to next fallback
+            }
+
+            // 1c. Try Google Directions API (Alternative fallback)
+            try {
+                const url = `https://maps.googleapis.com/maps/api/directions/json?origin=${origin.latitude},${origin.longitude}&destination=${destination.latitude},${destination.longitude}&key=${googleApiKey}`;
+                const response = await axios.get(url, { timeout: 3500 });
+
+                if (response.data?.status === "OK") {
+                    const leg = response.data?.routes?.[0]?.legs?.[0];
+                    if (leg && leg.distance?.value) {
+                        return {
+                            meters: Math.round(leg.distance.value),
+                            provider: "google_directions",
+                        };
+                    }
+                }
+            } catch (err: any) {
+                // Silently fall through to next provider
+            }
+        }
+
+        // 2. SECOND PRIORITY: OSRM / Custom Routing API if configured
         const osrmBaseUrl =
             process.env.ROUTING_API_URL || process.env.OSRM_ROUTING_URL;
 
@@ -95,33 +197,6 @@ export class ManualDeliveryDistanceService {
                         response.data.routes[0].distance
                     );
                     return { meters: distanceMeters, provider: "osrm" };
-                }
-            } catch (err: any) {
-                // Silently fall through to next provider / fallback
-                // (never crash or log sensitive credentials)
-            }
-        }
-
-        // 2. Try Google Maps Distance Matrix API if key is configured
-        const googleApiKey = process.env.GOOGLE_MAPS_API_KEY;
-
-        if (googleApiKey) {
-            try {
-                const url = `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${origin.latitude},${origin.longitude}&destinations=${destination.latitude},${destination.longitude}&key=${googleApiKey}`;
-                const response = await axios.get(url, { timeout: 3500 });
-
-                const element =
-                    response.data?.rows?.[0]?.elements?.[0];
-
-                if (
-                    element &&
-                    element.status === "OK" &&
-                    element.distance?.value
-                ) {
-                    return {
-                        meters: Math.round(element.distance.value),
-                        provider: "google_distance_matrix",
-                    };
                 }
             } catch (err: any) {
                 // Silently fall through to fallback

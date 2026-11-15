@@ -64,12 +64,16 @@ export class CategoryProductsController {
                 page = 1,
                 limit = 10,
                 search = "",
+                searchKeywords = "",
+                keyword = "",
                 vendorId,
 
                 // New L2 filters from frontend
                 l2CategoryId,
                 l2CategoryName,
             } = req.query;
+
+            const finalSearch = String(search || searchKeywords || keyword || "").trim();
 
             // Existing support
             const productCategoryId =
@@ -135,7 +139,7 @@ export class CategoryProductsController {
                 Number(maxDistance),
                 Number(page),
                 Number(limit),
-                String(search),
+                finalSearch,
                 vendorId ? String(vendorId) : undefined,
                 l2CategoryId ? String(l2CategoryId) : undefined,
                 l2CategoryName ? String(l2CategoryName) : undefined
@@ -164,11 +168,15 @@ export class CategoryProductsController {
                 page = 1,
                 limit = 12,
                 search = "",
+                searchKeywords = "",
+                keyword = "",
                 category,
                 l2CategoryName,
                 l2CategoryId,
                 productCategoryId,
             } = req.query;
+
+            const finalSearch = String(search || searchKeywords || keyword || "").trim();
 
             if (!latitude || !longitude) {
                 return res.status(400).json({
@@ -194,7 +202,7 @@ export class CategoryProductsController {
                 Number(latitude),
                 Number(longitude),
                 Number(maxDistance),
-                String(search),
+                finalSearch,
                 Number(page),
                 Number(limit)
             );

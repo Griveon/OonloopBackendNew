@@ -49,11 +49,43 @@ export class ManualDeliveryService {
         let lat: number | null = null;
         let lng: number | null = null;
 
-        if (typeof address?.latitude === "number") {
-            lat = address.latitude;
+        if (address?.latitude !== undefined && address?.latitude !== null && address?.latitude !== "") {
+            const parsed = Number(address.latitude);
+            if (!Number.isNaN(parsed)) lat = parsed;
+        } else if (address?.lat !== undefined && address?.lat !== null && address?.lat !== "") {
+            const parsed = Number(address.lat);
+            if (!Number.isNaN(parsed)) lat = parsed;
         }
-        if (typeof address?.longitude === "number") {
-            lng = address.longitude;
+
+        if (address?.longitude !== undefined && address?.longitude !== null && address?.longitude !== "") {
+            const parsed = Number(address.longitude);
+            if (!Number.isNaN(parsed)) lng = parsed;
+        } else if (address?.lng !== undefined && address?.lng !== null && address?.lng !== "") {
+            const parsed = Number(address.lng);
+            if (!Number.isNaN(parsed)) lng = parsed;
+        } else if (address?.long !== undefined && address?.long !== null && address?.long !== "") {
+            const parsed = Number(address.long);
+            if (!Number.isNaN(parsed)) lng = parsed;
+        }
+
+        // Nested location.lat and location.lng (used by UserProfile addresses schema)
+        if (
+            lat === null &&
+            address?.location?.lat !== undefined &&
+            address?.location?.lat !== null &&
+            address?.location?.lat !== ""
+        ) {
+            const parsed = Number(address.location.lat);
+            if (!Number.isNaN(parsed)) lat = parsed;
+        }
+        if (
+            lng === null &&
+            address?.location?.lng !== undefined &&
+            address?.location?.lng !== null &&
+            address?.location?.lng !== ""
+        ) {
+            const parsed = Number(address.location.lng);
+            if (!Number.isNaN(parsed)) lng = parsed;
         }
 
         // If coordinates array exists: [lng, lat]
@@ -62,8 +94,15 @@ export class ManualDeliveryService {
             Array.isArray(address?.location?.coordinates) &&
             address.location.coordinates.length === 2
         ) {
-            lng = address.location.coordinates[0];
-            lat = address.location.coordinates[1];
+            lng = Number(address.location.coordinates[0]);
+            lat = Number(address.location.coordinates[1]);
+        } else if (
+            (lat === null || lng === null) &&
+            Array.isArray(address?.coordinates) &&
+            address.coordinates.length === 2
+        ) {
+            lng = Number(address.coordinates[0]);
+            lat = Number(address.coordinates[1]);
         }
 
         if (this.distanceService.isValidCoordinate(lat, lng)) {
@@ -74,66 +113,146 @@ export class ManualDeliveryService {
     }
 
     /**
-     * Fetches the authenticated vendor's registered store pickup address.
+     * Fetches the authenticated vendor's registered store pickup address or default address from addresses model.
      */
-    async getDefaultPickupAddress(userId: string) {
-        if (!userId) {
+    async getDefaultPickupAddress(
+        userId: string,
+        targetVendorUserId?: string | undefined,
+        destinationCoords?: { latitude?: number | null | undefined; longitude?: number | null | undefined } | undefined
+    ) {
+        const targetId = targetVendorUserId || userId;
+        if (!targetId) {
             throw new AppError("Authentication required", 401);
         }
 
-        const vendorProfile = await this.repo.findVendorProfileByUserId(userId);
-        if (!vendorProfile) {
+        const [vendorProfile, userProfile, user] = await Promise.all([
+            this.repo.findVendorProfileByUserId(targetId),
+            (this.repo as any).findUserProfileByUserId
+                ? (this.repo as any).findUserProfileByUserId(targetId)
+                : null,
+            this.repo.findUserById(targetId),
+        ]);
+
+        // 1. Resolve address from VendorProfile model
+        const storeAddress =
+            (vendorProfile as any)?.pickupAddress ||
+            vendorProfile?.storeLocationAddress;
+        const storeCoords = storeAddress
+            ? this.extractCoordinates(storeAddress)
+            : { latitude: null, longitude: null };
+
+        // 2. Resolve address from UserProfile addresses model
+        const addresses: any[] = (userProfile as any)?.addresses || [];
+        const defaultUserAddr =
+            addresses.find((a: any) => a.isDefault) ||
+            addresses[0] ||
+            null;
+        const userAddrCoords = defaultUserAddr
+            ? this.extractCoordinates(defaultUserAddr)
+            : { latitude: null, longitude: null };
+
+        // 3. If neither vendor profile nor user addresses exist, throw 404
+        if (!storeAddress && !defaultUserAddr) {
             throw new AppError(
                 "Vendor profile not found for this user account",
                 404
             );
         }
 
-        const storeAddress = vendorProfile.storeLocationAddress;
-        if (!storeAddress) {
-            throw new AppError(
-                "No registered store address found on your vendor profile",
-                400
-            );
+        // 4. Determine which address to use as the pickup address
+        let chosenAddr: any = null;
+        let chosenCoords = { latitude: null as number | null, longitude: null as number | null };
+        let source: "vendor_store" | "vendor_pickup_address" | "user_default_address" | "user_saved_address" = "vendor_store";
+
+        const hasStoreCoords = storeCoords.latitude !== null && storeCoords.longitude !== null;
+        const hasUserCoords = userAddrCoords.latitude !== null && userAddrCoords.longitude !== null;
+
+        if (hasStoreCoords && hasUserCoords && destinationCoords?.latitude && destinationCoords?.longitude) {
+            // Both have coordinates: if destination coordinates are known, check proximity
+            const destLat = destinationCoords.latitude;
+            const destLng = destinationCoords.longitude;
+            const storeDist =
+                this.distanceService.calculateHaversineDistanceMeters(
+                    { latitude: storeCoords.latitude!, longitude: storeCoords.longitude! },
+                    { latitude: destLat, longitude: destLng }
+                ) / 1000;
+            const userDist =
+                this.distanceService.calculateHaversineDistanceMeters(
+                    { latitude: userAddrCoords.latitude!, longitude: userAddrCoords.longitude! },
+                    { latitude: destLat, longitude: destLng }
+                ) / 1000;
+
+            // If store address is cross-state (> 100 km) and user address is much closer, use user address
+            if (storeDist > 100 && userDist < storeDist) {
+                chosenAddr = defaultUserAddr;
+                chosenCoords = userAddrCoords;
+                source = defaultUserAddr.isDefault ? "user_default_address" : "user_saved_address";
+            } else {
+                chosenAddr = storeAddress;
+                chosenCoords = storeCoords;
+                source = (vendorProfile as any)?.pickupAddress ? "vendor_pickup_address" : "vendor_store";
+            }
+        } else if (hasStoreCoords) {
+            chosenAddr = storeAddress;
+            chosenCoords = storeCoords;
+            source = (vendorProfile as any)?.pickupAddress ? "vendor_pickup_address" : "vendor_store";
+        } else if (hasUserCoords) {
+            chosenAddr = defaultUserAddr;
+            chosenCoords = userAddrCoords;
+            source = defaultUserAddr.isDefault ? "user_default_address" : "user_saved_address";
+        } else if (storeAddress) {
+            chosenAddr = storeAddress;
+            chosenCoords = storeCoords;
+            source = "vendor_store";
+        } else {
+            chosenAddr = defaultUserAddr;
+            chosenCoords = userAddrCoords;
+            source = "user_default_address";
         }
 
-        const coords = this.extractCoordinates(storeAddress);
         const isComplete = Boolean(
-            storeAddress.addressLine1 &&
-            storeAddress.city &&
-            storeAddress.state &&
-            storeAddress.postalCode
+            chosenAddr.addressLine1 &&
+            chosenAddr.city &&
+            chosenAddr.state &&
+            chosenAddr.postalCode
         );
 
+        const storeName = vendorProfile?.storeName || (user ? `${user.firstName || ""} ${user.lastName || ""}`.trim() : "Store");
+        const contactName = chosenAddr.fullName || (user ? `${user.firstName || ""} ${user.lastName || ""}`.trim() : undefined);
+        const contactPhone = chosenAddr.mobileNumber || user?.mobileNumber || undefined;
+
+        const formattedAddress = chosenAddr.formattedAddress || [
+            chosenAddr.addressLine1,
+            chosenAddr.addressLine2,
+            chosenAddr.city,
+            chosenAddr.state,
+            chosenAddr.postalCode,
+        ].filter(Boolean).join(", ");
+
         return {
-            vendorId: vendorProfile.user,
-            vendorProfileId: vendorProfile._id,
-            storeName: vendorProfile.storeName,
-            addressLine1: storeAddress.addressLine1 || "",
-            addressLine2: storeAddress.addressLine2 || "",
-            area: (storeAddress as any).area || "",
-            city: storeAddress.city || "",
-            state: storeAddress.state || "",
-            postalCode: storeAddress.postalCode || "",
-            country: storeAddress.country || "India",
-            landmark: storeAddress.landmark || "",
-            latitude: coords.latitude,
-            longitude: coords.longitude,
-            formattedAddress: [
-                storeAddress.addressLine1,
-                storeAddress.addressLine2,
-                storeAddress.city,
-                storeAddress.state,
-                storeAddress.postalCode,
-            ]
-                .filter(Boolean)
-                .join(", "),
+            vendorId: vendorProfile?.user || user?._id || targetId,
+            vendorProfileId: vendorProfile?._id,
+            storeName,
+            contactName,
+            contactPhone,
+            addressLine1: chosenAddr.addressLine1 || "",
+            addressLine2: chosenAddr.addressLine2 || "",
+            area: chosenAddr.area || "",
+            city: chosenAddr.city || "",
+            state: chosenAddr.state || "",
+            postalCode: chosenAddr.postalCode || "",
+            country: chosenAddr.country || "India",
+            landmark: chosenAddr.landmark || "",
+            latitude: chosenCoords.latitude,
+            longitude: chosenCoords.longitude,
+            formattedAddress,
             isComplete,
-            hasCoordinates: coords.latitude !== null && coords.longitude !== null,
+            hasCoordinates: chosenCoords.latitude !== null && chosenCoords.longitude !== null,
+            source,
             warnings:
-                coords.latitude === null || coords.longitude === null
+                chosenCoords.latitude === null || chosenCoords.longitude === null
                     ? [
-                        "Store latitude and longitude are not set. Distance calculation will require manual coordinates or geocoding.",
+                        "Pickup latitude and longitude are not set. Distance calculation will require manual coordinates or geocoding.",
                     ]
                     : [],
         };
@@ -145,44 +264,175 @@ export class ManualDeliveryService {
     async calculateDistancePreview(
         userId: string,
         payload: {
-            pickup?: { latitude: number; longitude: number };
-            dropoff: {
-                latitude?: number;
-                longitude?: number;
+            pickup?: { latitude?: number | string; longitude?: number | string };
+            dropoff?:
+                | string
+                | {
+                      latitude?: number | string;
+                      longitude?: number | string;
+                      mapLink?: string;
+                  };
+            mapLink?: string;
+            mapUrl?: string;
+            dropoffAddress?: {
+                latitude?: number | string;
+                longitude?: number | string;
                 mapLink?: string;
             };
         }
     ) {
-        let pickupCoords = payload.pickup;
+        // 1. Find dropoff map link from any possible field
+        let mapLink =
+            (typeof payload.dropoff === "string" ? payload.dropoff : undefined) ||
+            (typeof payload.dropoff === "object" && payload.dropoff !== null
+                ? (payload.dropoff as any).mapLink || (payload.dropoff as any).mapUrl
+                : undefined) ||
+            payload.mapLink ||
+            payload.mapUrl ||
+            payload.dropoffAddress?.mapLink ||
+            (payload.dropoffAddress as any)?.mapUrl;
 
-        // Auto-resolve pickup from vendor store if not explicitly passed
-        if (!pickupCoords || !this.distanceService.isValidCoordinate(pickupCoords.latitude, pickupCoords.longitude)) {
-            const store = await this.getDefaultPickupAddress(userId);
-            if (store.hasCoordinates && store.latitude && store.longitude) {
-                pickupCoords = {
-                    latitude: store.latitude,
-                    longitude: store.longitude,
-                };
+        // If map link not found yet, check if addressLine1 or formattedAddress is a map URL
+        if (!mapLink && typeof payload.dropoff === "object" && payload.dropoff !== null) {
+            const addr1 = (payload.dropoff as any).addressLine1;
+            const formatted = (payload.dropoff as any).formattedAddress;
+            if (
+                typeof addr1 === "string" &&
+                /(?:goo\.gl|maps\.app\.goo\.gl|google\.com\/maps)/i.test(addr1)
+            ) {
+                mapLink = addr1.trim();
+            } else if (
+                typeof formatted === "string" &&
+                /(?:goo\.gl|maps\.app\.goo\.gl|google\.com\/maps)/i.test(formatted)
+            ) {
+                mapLink = formatted.trim();
             }
         }
 
-        let dropoffCoords = {
-            latitude: payload.dropoff.latitude,
-            longitude: payload.dropoff.longitude,
-        };
+        // Check if mapLink is a Google Directions link (containing both origin and destination)
+        let linkOrigin: { latitude: number; longitude: number } | undefined;
+        let linkDest: { latitude: number; longitude: number } | undefined;
+        if (typeof mapLink === "string" && mapLink.trim()) {
+            const dirs = await this.mapLinkService.parseDirectionsFromLink(
+                mapLink.trim()
+            );
+            if (dirs?.origin && dirs?.destination) {
+                linkOrigin = dirs.origin;
+                linkDest = dirs.destination;
+            }
+        }
 
-        if (
-            !this.distanceService.isValidCoordinate(
-                dropoffCoords.latitude,
-                dropoffCoords.longitude
-            ) &&
-            payload.dropoff.mapLink?.trim()
-        ) {
+        // If map link is provided, parse it and give it #1 priority over frontend coordinates
+        let mapLinkCoords:
+            | { latitude: number; longitude: number }
+            | null
+            | undefined = linkDest;
+        if (!mapLinkCoords && typeof mapLink === "string" && mapLink.trim()) {
             const parsed = await this.mapLinkService.parseMapLinkToCoordinates(
-                payload.dropoff.mapLink.trim()
+                mapLink.trim()
             );
             if (parsed) {
-                dropoffCoords = parsed;
+                mapLinkCoords = parsed;
+            }
+        }
+
+        // Find dropoff coordinates from dropoff or dropoffAddress as secondary fallback
+        let dropoffLat: number | undefined;
+        let dropoffLng: number | undefined;
+
+        if (typeof payload.dropoff === "object" && payload.dropoff !== null) {
+            const rawLat = (payload.dropoff as any).latitude;
+            const rawLng = (payload.dropoff as any).longitude;
+            if (rawLat !== undefined && rawLat !== null && rawLat !== "") {
+                const parsed = Number(rawLat);
+                if (!Number.isNaN(parsed)) dropoffLat = parsed;
+            }
+            if (rawLng !== undefined && rawLng !== null && rawLng !== "") {
+                const parsed = Number(rawLng);
+                if (!Number.isNaN(parsed)) dropoffLng = parsed;
+            }
+        } else if (payload.dropoffAddress) {
+            const rawLat = payload.dropoffAddress.latitude;
+            const rawLng = payload.dropoffAddress.longitude;
+            if (rawLat !== undefined && rawLat !== null && rawLat !== "") {
+                const parsed = Number(rawLat);
+                if (!Number.isNaN(parsed)) dropoffLat = parsed;
+            }
+            if (rawLng !== undefined && rawLng !== null && rawLng !== "") {
+                const parsed = Number(rawLng);
+                if (!Number.isNaN(parsed)) dropoffLng = parsed;
+            }
+        }
+
+        const dropoffCoords: {
+            latitude?: number | undefined;
+            longitude?: number | undefined;
+        } = {
+            latitude: mapLinkCoords?.latitude ?? dropoffLat,
+            longitude: mapLinkCoords?.longitude ?? dropoffLng,
+        };
+
+        // 2. Resolve pickup coordinates
+        let pickupCoords:
+            | { latitude?: number | undefined; longitude?: number | undefined }
+            | undefined = undefined;
+
+        // A) If directions link provides origin and no custom pickup was passed, use link origin
+        if (linkOrigin && !payload.pickup) {
+            pickupCoords = linkOrigin;
+        }
+
+        // B) Check if pickup is provided via map link
+        if (!pickupCoords) {
+            const pickupMapLink =
+                (typeof payload.pickup === "string" ? payload.pickup : undefined) ||
+                (typeof payload.pickup === "object" && payload.pickup !== null
+                    ? (payload.pickup as any).mapLink
+                    : undefined);
+
+            if (typeof pickupMapLink === "string" && pickupMapLink.trim()) {
+                const parsedPickup =
+                    await this.mapLinkService.parseMapLinkToCoordinates(
+                        pickupMapLink.trim()
+                    );
+                if (parsedPickup) {
+                    pickupCoords = parsedPickup;
+                }
+            }
+        }
+
+        // C) Check if pickup coordinates are passed
+        if (
+            !pickupCoords &&
+            typeof payload.pickup === "object" &&
+            payload.pickup !== null
+        ) {
+            const lat = Number((payload.pickup as any).latitude);
+            const lng = Number((payload.pickup as any).longitude);
+            if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+                pickupCoords = { latitude: lat, longitude: lng };
+            }
+        }
+
+        // D) Auto-resolve pickup from vendor profile model or addresses model (pickup == vendor address)
+        const storeInfo = await this.getDefaultPickupAddress(
+            userId,
+            undefined,
+            dropoffCoords
+        ).catch(() => null);
+
+        if (
+            !pickupCoords ||
+            !this.distanceService.isValidCoordinate(
+                pickupCoords.latitude,
+                pickupCoords.longitude
+            )
+        ) {
+            if (storeInfo?.hasCoordinates && storeInfo.latitude && storeInfo.longitude) {
+                pickupCoords = {
+                    latitude: storeInfo.latitude,
+                    longitude: storeInfo.longitude,
+                };
             }
         }
 
@@ -193,8 +443,50 @@ export class ManualDeliveryService {
 
         const pricing = calculateManualDeliveryPricing(distance.valueKm);
 
+        const pickupSource = linkOrigin
+            ? "directions_link"
+            : payload.pickup
+            ? "custom_pickup"
+            : storeInfo?.source || "vendor_store";
+
+        const warnings: string[] = [];
+        if (typeof distance.valueKm === "number" && distance.valueKm > 100) {
+            warnings.push(
+                `High distance detected (${distance.valueKm} km). Pickup location used: ${
+                    storeInfo?.city ? `${storeInfo.city}, ${storeInfo.state}` : "vendor store"
+                } (Lat: ${pickupCoords?.latitude}, Lng: ${pickupCoords?.longitude}). If your store is in Chennai, please update your store address in your vendor profile.`
+            );
+        }
+
         return {
             ...distance,
+            pickup: {
+                source: pickupSource,
+                storeName: storeInfo?.storeName,
+                city: storeInfo?.city,
+                state: storeInfo?.state,
+                coordinates: this.distanceService.isValidCoordinate(
+                    pickupCoords?.latitude,
+                    pickupCoords?.longitude
+                )
+                    ? pickupCoords
+                    : undefined,
+            },
+            pickupCoordinates:
+                this.distanceService.isValidCoordinate(
+                    pickupCoords?.latitude,
+                    pickupCoords?.longitude
+                )
+                    ? pickupCoords
+                    : undefined,
+            dropoffCoordinates:
+                this.distanceService.isValidCoordinate(
+                    dropoffCoords.latitude,
+                    dropoffCoords.longitude
+                )
+                    ? (dropoffCoords as { latitude: number; longitude: number })
+                    : undefined,
+            warnings: warnings.length > 0 ? warnings : undefined,
             pricing,
         };
     }
@@ -253,63 +545,68 @@ export class ManualDeliveryService {
             );
         }
 
-        const storeAddress = vendorProfile.storeLocationAddress;
-        if (
-            !storeAddress ||
-            !storeAddress.addressLine1 ||
-            !storeAddress.city ||
-            !storeAddress.state ||
-            !storeAddress.postalCode
-        ) {
+        // Snapshot pickup address (resolving from vendor profile model or addresses model)
+        const pickupInfo = await this.getDefaultPickupAddress(
+            userId,
+            targetVendorUserId
+        );
+
+        if (!pickupInfo.isComplete) {
             throw new AppError(
-                "Vendor store address is incomplete. Please ensure address line, city, state, and postal code are set in the vendor profile.",
+                "Vendor store address is incomplete. Please ensure address line, city, state, and postal code are set in the vendor profile or saved addresses.",
                 400
             );
         }
 
-        // Snapshot pickup address
-        const pickupCoords = this.extractCoordinates(storeAddress);
-        const formattedPickup = [
-            storeAddress.addressLine1,
-            storeAddress.addressLine2,
-            storeAddress.city,
-            storeAddress.state,
-            storeAddress.postalCode,
-        ]
-            .filter(Boolean)
-            .join(", ");
-
         const pickupSnapshot: any = {
             vendorId: new Types.ObjectId(targetVendorUserId),
             vendorProfileId: vendorProfile._id,
-            storeName: vendorProfile.storeName,
+            storeName: pickupInfo.storeName || vendorProfile.storeName,
             contactName: `${user.firstName || ""} ${user.lastName || ""}`.trim() || undefined,
             contactPhone: user.mobileNumber || undefined,
-            addressLine1: storeAddress.addressLine1,
-            addressLine2: storeAddress.addressLine2 || "",
-            area: (storeAddress as any).area || "",
-            city: storeAddress.city,
-            state: storeAddress.state,
-            postalCode: storeAddress.postalCode,
-            country: storeAddress.country || "India",
-            landmark: storeAddress.landmark || "",
-            latitude: pickupCoords.latitude,
-            longitude: pickupCoords.longitude,
-            formattedAddress: formattedPickup,
+            addressLine1: pickupInfo.addressLine1,
+            addressLine2: pickupInfo.addressLine2 || "",
+            area: pickupInfo.area || "",
+            city: pickupInfo.city,
+            state: pickupInfo.state,
+            postalCode: pickupInfo.postalCode,
+            country: pickupInfo.country || "India",
+            landmark: pickupInfo.landmark || "",
+            latitude: pickupInfo.latitude,
+            longitude: pickupInfo.longitude,
+            formattedAddress: pickupInfo.formattedAddress,
         };
 
         if (
-            pickupCoords.latitude !== null &&
-            pickupCoords.longitude !== null
+            pickupInfo.latitude !== null &&
+            pickupInfo.longitude !== null
         ) {
             pickupSnapshot.location = {
                 type: "Point",
-                coordinates: [pickupCoords.longitude, pickupCoords.latitude],
+                coordinates: [pickupInfo.longitude, pickupInfo.latitude],
             };
         }
 
         // Parse map link if provided to resolve dropoff coordinates
-        const mapLink = payload.dropoff.mapLink?.trim() || null;
+        let mapLink =
+            payload.dropoff.mapLink?.trim() ||
+            (payload.dropoff as any).mapUrl?.trim() ||
+            null;
+        if (!mapLink) {
+            const addr1 = payload.dropoff.addressLine1;
+            const formatted = payload.dropoff.formattedAddress;
+            if (
+                typeof addr1 === "string" &&
+                /(?:goo\.gl|maps\.app\.goo\.gl|google\.com\/maps)/i.test(addr1)
+            ) {
+                mapLink = addr1.trim();
+            } else if (
+                typeof formatted === "string" &&
+                /(?:goo\.gl|maps\.app\.goo\.gl|google\.com\/maps)/i.test(formatted)
+            ) {
+                mapLink = formatted.trim();
+            }
+        }
         let mapLinkCoords: { latitude: number; longitude: number } | null = null;
         if (mapLink) {
             try {
@@ -343,8 +640,8 @@ export class ManualDeliveryService {
             addressLine1: payload.dropoff.addressLine1.trim(),
             addressLine2: payload.dropoff.addressLine2?.trim() || "",
             area: payload.dropoff.area?.trim() || "",
-            city: payload.dropoff.city?.trim() || storeAddress.city,
-            state: payload.dropoff.state?.trim() || storeAddress.state,
+            city: payload.dropoff.city?.trim() || pickupInfo.city,
+            state: payload.dropoff.state?.trim() || pickupInfo.state,
             postalCode: payload.dropoff.postalCode?.trim() || "",
             country: payload.dropoff.country?.trim() || "India",
             landmark: payload.dropoff.landmark?.trim() || "",
@@ -367,6 +664,12 @@ export class ManualDeliveryService {
                 coordinates: [dropoffCoords.longitude, dropoffCoords.latitude],
             };
         }
+
+        // Pickup coordinates from resolved pickupInfo
+        const pickupCoords = {
+            latitude: pickupInfo.latitude ?? undefined,
+            longitude: pickupInfo.longitude ?? undefined,
+        };
 
         // Calculate distance
         const distance = await this.distanceService.calculateDistance(

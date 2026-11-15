@@ -10,9 +10,14 @@ export class ProductSearchController {
         res: Response
     ) => {
         try {
+            const rawKeyword = String(
+                req.query.keyword ||
+                req.query.search ||
+                req.query.q ||
+                ""
+            ).trim();
 
-            const keyword =
-                String(req.query.keyword || "").trim();
+            const searchKeywordsQuery = req.query.searchKeywords as (string | string[] | undefined);
 
             const page =
                 Number(req.query.page || 1);
@@ -20,7 +25,7 @@ export class ProductSearchController {
             const limit =
                 Number(req.query.limit || 20);
 
-            if (!keyword) {
+            if (!rawKeyword && !searchKeywordsQuery) {
                 return res.status(400).json({
                     success: false,
                     message: "Keyword is required",
@@ -29,9 +34,10 @@ export class ProductSearchController {
 
             const result =
                 await this.service.SearchProducts(
-                    keyword,
+                    rawKeyword,
                     page,
-                    limit
+                    limit,
+                    searchKeywordsQuery
                 );
 
             return res.status(200).json({

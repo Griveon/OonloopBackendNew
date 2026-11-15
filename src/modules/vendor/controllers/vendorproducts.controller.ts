@@ -15,7 +15,7 @@ export class VendorProductsController {
 
             const page = Number(req.query.page) || 1;
             const limit = Number(req.query.limit) || 10;
-            const search = req.query.search as string;
+            const search = (req.query.search as string) || (req.query.searchKeywords as string) || (req.query.keyword as string) || "";
             const category = req.query.category as string;
             const minPrice = Number(req.query.minPrice);
             const maxPrice = Number(req.query.maxPrice);

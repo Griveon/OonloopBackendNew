@@ -8,6 +8,7 @@ import {
     updateManualDeliverySchema,
     assignDriverSchema,
     driverStatusUpdateSchema,
+    calculateDistanceSchema,
 } from "../modules/manualdelivery/validations/manualdelivery.validation.js";
 import {
     MANUAL_DELIVERY_STATUS,
@@ -162,6 +163,10 @@ function createManualDeliveryTestHarness() {
             if (userId.toString() === vendorUserId) {
                 return sampleVendorProfile;
             }
+            return null;
+        },
+
+        async findUserProfileByUserId(userId: string) {
             return null;
         },
 
@@ -619,18 +624,25 @@ test("Manual creation sends the saved customer, reference and store through MSG9
 
 test("Manual Delivery - Distance service calculates Haversine straight-line distance accurately", async () => {
     const distanceService = new ManualDeliveryDistanceService();
+    const prevKey = process.env.GOOGLE_MAPS_API_KEY;
+    delete process.env.GOOGLE_MAPS_API_KEY;
+    try {
+        // Vadodara Alkapuri (22.3072, 73.1812) to Manjalpur (22.2695, 73.2019)
+        const pickup = { latitude: 22.3072, longitude: 73.1812 };
+        const dropoff = { latitude: 22.2695, longitude: 73.2019 };
 
-    // Vadodara Alkapuri (22.3072, 73.1812) to Manjalpur (22.2695, 73.2019)
-    const pickup = { latitude: 22.3072, longitude: 73.1812 };
-    const dropoff = { latitude: 22.2695, longitude: 73.2019 };
+        const result = await distanceService.calculateDistance(pickup, dropoff);
 
-    const result = await distanceService.calculateDistance(pickup, dropoff);
-
-    assert.equal(result.calculationMethod, DISTANCE_CALCULATION_METHOD.STRAIGHT_LINE);
-    assert.equal(result.provider, "haversine");
-    assert.ok(result.valueKm !== null && result.valueKm > 4 && result.valueKm < 6);
-    assert.ok(result.valueMeters !== null && result.valueMeters > 4000);
-    assert.ok(result.calculatedAt instanceof Date);
+        assert.equal(result.calculationMethod, DISTANCE_CALCULATION_METHOD.STRAIGHT_LINE);
+        assert.equal(result.provider, "haversine");
+        assert.ok(result.valueKm !== null && result.valueKm > 4 && result.valueKm < 6);
+        assert.ok(result.valueMeters !== null && result.valueMeters > 4000);
+        assert.ok(result.calculatedAt instanceof Date);
+    } finally {
+        if (prevKey !== undefined) {
+            process.env.GOOGLE_MAPS_API_KEY = prevKey;
+        }
+    }
 });
 
 test("Manual Delivery - Distance service returns null fields when coordinates are missing or invalid", async () => {
@@ -1506,6 +1518,65 @@ test("Manual Delivery - Preview distance endpoint includes distance-based pricin
     assert.equal(preview.pricing.platformFee, 3);
     assert.equal(preview.pricing.gstRate, 18);
     assert.ok(preview.pricing.totalAmount > 0);
+});
+
+test("Manual Delivery - Preview distance resolves coordinates and calculates distance from Google Maps shortlink", async () => {
+    const { service } = createManualDeliveryTestHarness();
+
+    // 1. Dropoff object with mapLink
+    const preview1 = await service.calculateDistancePreview(vendorUserId, {
+        dropoff: {
+            mapLink: "https://maps.app.goo.gl/UaZigapKxap7dZHe9",
+        },
+    });
+
+    assert.ok(preview1.dropoffCoordinates, "dropoffCoordinates should be resolved");
+    assert.equal(typeof preview1.dropoffCoordinates?.latitude, "number");
+    assert.equal(typeof preview1.dropoffCoordinates?.longitude, "number");
+    assert.ok(preview1.valueKm !== null && preview1.valueKm > 0, "Distance should be calculated");
+    assert.ok(preview1.pricing.totalAmount > 0, "Pricing should be calculated");
+
+    // 2. Root mapLink
+    const preview2 = await service.calculateDistancePreview(vendorUserId, {
+        mapLink: "https://maps.app.goo.gl/UaZigapKxap7dZHe9",
+    } as any);
+
+    assert.ok(preview2.dropoffCoordinates);
+    assert.ok(preview2.valueKm !== null && preview2.valueKm > 0);
+
+    // 3. String dropoff URL
+    const preview3 = await service.calculateDistancePreview(vendorUserId, {
+        dropoff: "https://maps.app.goo.gl/UaZigapKxap7dZHe9",
+    } as any);
+
+    assert.ok(preview3.dropoffCoordinates);
+    assert.ok(preview3.valueKm !== null && preview3.valueKm > 0);
+});
+
+test("Manual Delivery - calculateDistanceSchema validates various dropoff link formats and string coordinates", () => {
+    // Shape 1: nested dropoff.mapLink
+    const res1 = calculateDistanceSchema.safeParse({
+        dropoff: { mapLink: "https://maps.app.goo.gl/UaZigapKxap7dZHe9" },
+    });
+    assert.equal(res1.success, true);
+
+    // Shape 2: root mapLink
+    const res2 = calculateDistanceSchema.safeParse({
+        mapLink: "https://maps.app.goo.gl/UaZigapKxap7dZHe9",
+    });
+    assert.equal(res2.success, true);
+
+    // Shape 3: dropoff as direct string
+    const res3 = calculateDistanceSchema.safeParse({
+        dropoff: "https://maps.app.goo.gl/UaZigapKxap7dZHe9",
+    });
+    assert.equal(res3.success, true);
+
+    // Shape 4: string numeric coordinates
+    const res4 = calculateDistanceSchema.safeParse({
+        dropoff: { latitude: "12.8646", longitude: "80.0618" },
+    });
+    assert.equal(res4.success, true);
 });
 
 

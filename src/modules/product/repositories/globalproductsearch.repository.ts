@@ -11,7 +11,8 @@ export class ProductSearchRepository {
     async SearchProducts(
         keyword: string,
         page: number,
-        limit: number
+        limit: number,
+        searchKeywords?: string | string[]
     ) {
         page = Math.max(Number(page) || 1, 1);
 
@@ -20,9 +21,20 @@ export class ProductSearchRepository {
             100
         );
 
-        const normalizedKeyword = normalizeSearch(keyword);
+        const normalizedKeyword = normalizeSearch(keyword || "");
 
-        if (!normalizedKeyword) {
+        let extraKeywords: string[] = [];
+        if (searchKeywords) {
+            if (Array.isArray(searchKeywords)) {
+                extraKeywords = searchKeywords.flatMap((k) =>
+                    typeof k === "string" ? k.split(",").map((s) => normalizeSearch(s)).filter(Boolean) : []
+                );
+            } else if (typeof searchKeywords === "string") {
+                extraKeywords = searchKeywords.split(",").map((s) => normalizeSearch(s)).filter(Boolean);
+            }
+        }
+
+        if (!normalizedKeyword && extraKeywords.length === 0) {
             return {
                 products: [],
                 total: 0,
@@ -34,9 +46,19 @@ export class ProductSearchRepository {
 
         const skip = (page - 1) * limit;
 
-        const searchTerms = getSearchTerms(
-            normalizedKeyword
-        );
+        const termsSet = new Set<string>();
+        if (normalizedKeyword) {
+            for (const term of getSearchTerms(normalizedKeyword)) {
+                termsSet.add(term);
+            }
+        }
+        for (const extra of extraKeywords) {
+            for (const term of getSearchTerms(extra)) {
+                termsSet.add(term);
+            }
+        }
+
+        const searchTerms = Array.from(termsSet);
 
         console.log(searchTerms);
 
@@ -51,11 +73,12 @@ export class ProductSearchRepository {
 
         const categoryRegex = regexTerms;
 
-        const cacheCatKey = `search_cats_${normalizedKeyword}`;
+        const cacheIdentifier = [normalizedKeyword, ...extraKeywords].filter(Boolean).join("_");
+        const cacheCatKey = `search_cats_${cacheIdentifier}`;
         let vendorCategoryIds: any[] | undefined = appCache.get(cacheCatKey + "_vc");
         let productCategoryIds: any[] | undefined = appCache.get(cacheCatKey + "_pc");
 
-        if (!vendorCategoryIds || !productCategoryIds) {
+        if ((!vendorCategoryIds || !productCategoryIds) && categoryRegex.length > 0) {
             const [vendorCategories, productCategories] = await Promise.all([
                 VendorCategoryModel.find({
                     isActive: true,
@@ -82,6 +105,9 @@ export class ProductSearchRepository {
 
             appCache.set(cacheCatKey + "_vc", vendorCategoryIds, 300);
             appCache.set(cacheCatKey + "_pc", productCategoryIds, 300);
+        } else if (!vendorCategoryIds || !productCategoryIds) {
+            vendorCategoryIds = [];
+            productCategoryIds = [];
         }
 
         const productConditions: any[] = [];
@@ -155,7 +181,8 @@ export class ProductSearchRepository {
                 ProductModel.countDocuments(query),
             ]);
 
-        const search = normalizedKeyword;
+        const fallbackKeyword = extraKeywords[0] ?? "";
+        const search: string = normalizedKeyword || fallbackKeyword;
 
         candidates.sort((a: any, b: any) => {
             const aName =
@@ -167,46 +194,64 @@ export class ProductSearchRepository {
             let aScore = 0;
             let bScore = 0;
 
-            if (aName === search) {
-                aScore += 100;
-            }
+            if (search) {
+                if (aName === search) {
+                    aScore += 100;
+                }
 
-            if (bName === search) {
-                bScore += 100;
-            }
+                if (bName === search) {
+                    bScore += 100;
+                }
 
-            if (aName.startsWith(search)) {
-                aScore += 50;
-            }
+                if (aName.startsWith(search)) {
+                    aScore += 50;
+                }
 
-            if (bName.startsWith(search)) {
-                bScore += 50;
-            }
+                if (bName.startsWith(search)) {
+                    bScore += 50;
+                }
 
-            if (aName.includes(search)) {
-                aScore += 30;
-            }
+                if (aName.includes(search)) {
+                    aScore += 30;
+                }
 
-            if (bName.includes(search)) {
-                bScore += 30;
-            }
+                if (bName.includes(search)) {
+                    bScore += 30;
+                }
 
-            const aKeywords =
-                (a.searchKeywords || [])
-                    .join(" ")
-                    .toLowerCase();
+                const aKeywordsArray: string[] = Array.isArray(a.searchKeywords)
+                    ? a.searchKeywords.map((k: any) => String(k || "").toLowerCase())
+                    : [];
+                const bKeywordsArray: string[] = Array.isArray(b.searchKeywords)
+                    ? b.searchKeywords.map((k: any) => String(k || "").toLowerCase())
+                    : [];
 
-            const bKeywords =
-                (b.searchKeywords || [])
-                    .join(" ")
-                    .toLowerCase();
+                if (aKeywordsArray.includes(search)) {
+                    aScore += 80;
+                }
 
-            if (aKeywords.includes(search)) {
-                aScore += 25;
-            }
+                if (bKeywordsArray.includes(search)) {
+                    bScore += 80;
+                }
 
-            if (bKeywords.includes(search)) {
-                bScore += 25;
+                if (aKeywordsArray.some((k) => k.startsWith(search))) {
+                    aScore += 40;
+                }
+
+                if (bKeywordsArray.some((k) => k.startsWith(search))) {
+                    bScore += 40;
+                }
+
+                const aKeywords = aKeywordsArray.join(" ");
+                const bKeywords = bKeywordsArray.join(" ");
+
+                if (aKeywords.includes(search)) {
+                    aScore += 25;
+                }
+
+                if (bKeywords.includes(search)) {
+                    bScore += 25;
+                }
             }
 
             if (a.isFeatured) {
@@ -291,7 +336,7 @@ export class ProductSearchRepository {
                 total / limit
             ),
 
-            search: normalizedKeyword,
+            search: normalizedKeyword || (extraKeywords.length > 0 ? extraKeywords.join(", ") : ""),
         };
     }
 

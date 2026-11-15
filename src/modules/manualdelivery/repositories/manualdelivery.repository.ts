@@ -5,6 +5,7 @@ import {
 } from "../models/manualdelivery.model.js";
 import { DriverProfileModel } from "../../driverprofile/models/driverprofile.model.js";
 import { VendorProfileModel } from "../../vendorprofile/models/vendorprofile.model.js";
+import { UserProfileModel } from "../../userprofile/models/userprofile.model.js";
 import { UserModel } from "../../user/models/user.model.js";
 import type {
     IManualDelivery,
@@ -130,6 +131,13 @@ export class ManualDeliveryRepository {
      */
     async findVendorProfileByUserId(userId: string | Types.ObjectId) {
         return VendorProfileModel.findOne({ user: userId }).lean();
+    }
+
+    /**
+     * Finds user profile (with addresses) by linked user id.
+     */
+    async findUserProfileByUserId(userId: string | Types.ObjectId) {
+        return UserProfileModel.findOne({ user: userId }).lean();
     }
 
     /**

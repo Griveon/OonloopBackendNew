@@ -77,15 +77,17 @@ export const dropoffSchema = z.object({
         .max(150, "Landmark must not exceed 150 characters")
         .optional(),
     latitude: z
-        .number()
-        .min(-90)
-        .max(90)
+        .union([
+            z.number().min(-90).max(90),
+            z.string().trim().regex(/^-?\d+(\.\d+)?$/).transform(Number),
+        ])
         .optional()
         .nullable(),
     longitude: z
-        .number()
-        .min(-180)
-        .max(180)
+        .union([
+            z.number().min(-180).max(180),
+            z.string().trim().regex(/^-?\d+(\.\d+)?$/).transform(Number),
+        ])
         .optional()
         .nullable(),
     formattedAddress: z
@@ -142,25 +144,139 @@ export const cancelDeliverySchema = z.object({
         .optional(),
 });
 
-// POST /manual-deliveries/calculate-distance
-export const calculateDistanceSchema = z.object({
-    pickup: geoCoordinateSchema.optional(),
-    dropoff: z
-        .object({
-            latitude: z.number().min(-90).max(90).optional(),
-            longitude: z.number().min(-180).max(180).optional(),
-            mapLink: z.string().trim().optional(),
-        })
-        .refine(
-            (data) =>
-                (data.latitude !== undefined && data.longitude !== undefined) ||
-                (typeof data.mapLink === "string" && data.mapLink.length > 0),
-            {
-                message:
-                    "Either coordinates (latitude and longitude) or a valid mapLink must be provided",
+const flexLatSchema = z
+    .union([
+        z.number().min(-90).max(90),
+        z.string().trim().transform((val, ctx) => {
+            if (!val) return undefined;
+            const num = Number(val);
+            if (Number.isNaN(num) || num < -90 || num > 90) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: "Invalid latitude",
+                });
+                return z.NEVER;
             }
-        ),
-});
+            return num;
+        }),
+    ])
+    .nullable()
+    .optional();
+
+const flexLngSchema = z
+    .union([
+        z.number().min(-180).max(180),
+        z.string().trim().transform((val, ctx) => {
+            if (!val) return undefined;
+            const num = Number(val);
+            if (Number.isNaN(num) || num < -180 || num > 180) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: "Invalid longitude",
+                });
+                return z.NEVER;
+            }
+            return num;
+        }),
+    ])
+    .nullable()
+    .optional();
+
+// POST /manual-deliveries/calculate-distance
+export const calculateDistanceSchema = z
+    .object({
+        pickup: z
+            .union([
+                z.string().trim(),
+                z.object({
+                    latitude: flexLatSchema,
+                    longitude: flexLngSchema,
+                    mapLink: z.string().trim().optional().nullable(),
+                    mapUrl: z.string().trim().optional().nullable(),
+                    addressLine1: z.string().trim().optional(),
+                    formattedAddress: z.string().trim().optional(),
+                }).passthrough(),
+            ])
+            .optional(),
+        dropoff: z
+            .union([
+                z.string().trim(),
+                z.object({
+                    latitude: flexLatSchema,
+                    longitude: flexLngSchema,
+                    mapLink: z.string().trim().optional().nullable(),
+                    mapUrl: z.string().trim().optional().nullable(),
+                    addressLine1: z.string().trim().optional(),
+                    formattedAddress: z.string().trim().optional(),
+                }).passthrough(),
+            ])
+            .optional(),
+        mapLink: z.string().trim().optional().nullable(),
+        mapUrl: z.string().trim().optional().nullable(),
+        dropoffAddress: z
+            .object({
+                latitude: flexLatSchema,
+                longitude: flexLngSchema,
+                mapLink: z.string().trim().optional().nullable(),
+                mapUrl: z.string().trim().optional().nullable(),
+                addressLine1: z.string().trim().optional(),
+                formattedAddress: z.string().trim().optional(),
+            })
+            .passthrough()
+            .optional(),
+    })
+    .refine(
+        (data) => {
+            const hasRootMapLink = Boolean(data.mapLink || data.mapUrl);
+            const dropoffStr =
+                typeof data.dropoff === "string" && data.dropoff.length > 0;
+            const dropoffObj =
+                typeof data.dropoff === "object" && data.dropoff !== null;
+            const hasDropoffCoords =
+                dropoffObj &&
+                typeof (data.dropoff as any).latitude === "number" &&
+                typeof (data.dropoff as any).longitude === "number";
+            const hasDropoffMapLink =
+                dropoffObj &&
+                Boolean(
+                    (data.dropoff as any).mapLink ||
+                    (data.dropoff as any).mapUrl ||
+                    (/(?:goo\.gl|maps\.app\.goo\.gl|google\.com\/maps)/i.test(
+                        (data.dropoff as any).addressLine1 || ""
+                    )) ||
+                    (/(?:goo\.gl|maps\.app\.goo\.gl|google\.com\/maps)/i.test(
+                        (data.dropoff as any).formattedAddress || ""
+                    ))
+                );
+            const hasDropoffAddressCoords =
+                typeof data.dropoffAddress?.latitude === "number" &&
+                typeof data.dropoffAddress?.longitude === "number";
+            const hasDropoffAddressMapLink =
+                Boolean(
+                    data.dropoffAddress?.mapLink ||
+                    data.dropoffAddress?.mapUrl ||
+                    (/(?:goo\.gl|maps\.app\.goo\.gl|google\.com\/maps)/i.test(
+                        data.dropoffAddress?.addressLine1 || ""
+                    )) ||
+                    (/(?:goo\.gl|maps\.app\.goo\.gl|google\.com\/maps)/i.test(
+                        data.dropoffAddress?.formattedAddress || ""
+                    ))
+                );
+
+            return (
+                hasRootMapLink ||
+                dropoffStr ||
+                hasDropoffCoords ||
+                hasDropoffMapLink ||
+                hasDropoffAddressCoords ||
+                hasDropoffAddressMapLink
+            );
+        },
+        {
+            message:
+                "Either dropoff coordinates (latitude and longitude) or a valid mapLink must be provided",
+        }
+    );
 
 // Driver endpoints
 export const driverStatusUpdateSchema = z.object({

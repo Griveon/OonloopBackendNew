@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { ProductContainerModel } from "../models/productcontainer.model.js";
 import { ProductModel } from "../../product/models/product.model.js";
 import { ProductContainerType } from "../interfaces/productcontainer.interface.js";
+import { escapeRegex } from "../../product/utils/productsearch.util.js";
 
 export class ProductContainerProductsRepository {
 
@@ -51,24 +52,19 @@ export class ProductContainerProductsRepository {
 
         // Search filter
         if (search.trim()) {
+            const searchRegex = new RegExp(escapeRegex(search.trim()), "i");
             match.$or = [
                 {
-                    name: {
-                        $regex: search,
-                        $options: "i",
-                    },
+                    name: searchRegex,
                 },
                 {
-                    description: {
-                        $regex: search,
-                        $options: "i",
-                    },
+                    searchKeywords: searchRegex,
                 },
                 {
-                    slug: {
-                        $regex: search,
-                        $options: "i",
-                    },
+                    description: searchRegex,
+                },
+                {
+                    slug: searchRegex,
                 },
             ];
         }

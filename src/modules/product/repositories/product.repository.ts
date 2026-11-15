@@ -2,6 +2,7 @@ import { ProductModel } from "../models/product.model.js";
 import type { IProduct } from "../interfaces/product.interface.js";
 import { VendorCouponModel } from "../../vendorcoupon/models/vendorcoupon.model.js";
 import { VendorProfileModel } from "../../vendorprofile/models/vendorprofile.model.js";
+import { escapeRegex } from "../utils/productsearch.util.js";
 
 export class ProductRepository {
     async create(data: IProduct) {
@@ -63,24 +64,19 @@ export class ProductRepository {
         };
 
         if (search?.trim()) {
+            const regex = new RegExp(escapeRegex(search.trim()), "i");
             filter.$or = [
                 {
-                    name: {
-                        $regex: search,
-                        $options: "i",
-                    },
+                    name: regex,
                 },
                 {
-                    description: {
-                        $regex: search,
-                        $options: "i",
-                    },
+                    searchKeywords: regex,
                 },
                 {
-                    slug: {
-                        $regex: search,
-                        $options: "i",
-                    },
+                    description: regex,
+                },
+                {
+                    slug: regex,
                 },
             ];
         }
@@ -110,7 +106,7 @@ export class ProductRepository {
     ) {
         const skip = (page - 1) * limit;
 
-        const regex = new RegExp(keyword, "i");
+        const regex = new RegExp(escapeRegex(keyword.trim()), "i");
 
         const pipeline: any[] = [
             {
@@ -135,12 +131,14 @@ export class ProductRepository {
                 },
             },
 
-            // Search by product name OR brand name
+            // Search by product name OR brand name OR searchKeywords OR description
             {
                 $match: {
                     $or: [
                         { name: regex },
                         { "brand.name": regex },
+                        { searchKeywords: regex },
+                        { description: regex },
                     ],
                 },
             },

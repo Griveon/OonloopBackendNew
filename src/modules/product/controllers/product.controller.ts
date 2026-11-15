@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { ProductService } from "../services/product.service.js";
 import { ResponseUtil } from "../../../utils/response.util.js";
+import { escapeRegex } from "../utils/productsearch.util.js";
 
 export class ProductController {
     private service: ProductService;
@@ -33,6 +34,25 @@ export class ProductController {
             const page = Number(req.query.page) || 1;
             const limit = Number(req.query.limit) || 10;
             const filter = req.query.filter ? JSON.parse(req.query.filter as string) : {};
+            const search = (req.query.search as string) || (req.query.searchKeywords as string) || (req.query.keyword as string) || "";
+
+            if (search.trim()) {
+                const searchRegex = new RegExp(escapeRegex(search.trim()), "i");
+                const searchConditions = [
+                    { name: searchRegex },
+                    { searchKeywords: searchRegex },
+                    { description: searchRegex },
+                    { slug: searchRegex },
+                ];
+                if (filter.$or) {
+                    filter.$and = filter.$and || [];
+                    filter.$and.push({ $or: filter.$or }, { $or: searchConditions });
+                    delete filter.$or;
+                } else {
+                    filter.$or = searchConditions;
+                }
+            }
+
             const products = await this.service.getAll(page, limit, filter);
 
             return res
@@ -51,7 +71,7 @@ export class ProductController {
             const limit = Number(req.query.limit) || 10;
 
             const vendorId = req.query.vendorId as string;
-            const search = (req.query.search as string) || "";
+            const search = (req.query.search as string) || (req.query.searchKeywords as string) || (req.query.keyword as string) || "";
 
             if (!vendorId) {
                 return res.status(400).json(
@@ -69,10 +89,12 @@ export class ProductController {
             };
 
             if (search.trim()) {
+                const searchRegex = new RegExp(escapeRegex(search.trim()), "i");
                 finalFilter.$or = [
-                    { name: { $regex: search, $options: "i" } },
-                    { description: { $regex: search, $options: "i" } },
-                    { slug: { $regex: search, $options: "i" } },
+                    { name: searchRegex },
+                    { searchKeywords: searchRegex },
+                    { description: searchRegex },
+                    { slug: searchRegex },
                 ];
             }
 
@@ -216,7 +238,7 @@ export class ProductController {
     searchByVendor = async (req: Request, res: Response) => {
         try {
             const vendorId = req.query.vendorId as string;
-            const search = (req.query.search as string) || "";
+            const search = (req.query.search as string) || (req.query.searchKeywords as string) || (req.query.keyword as string) || "";
 
             const page = Number(req.query.page) || 1;
             const limit = Number(req.query.limit) || 10;
@@ -252,7 +274,7 @@ export class ProductController {
 
     searchMainCatalog = async (req: Request, res: Response) => {
         try {
-            const search = (req.query.search as string) || "";
+            const search = (req.query.search as string) || (req.query.searchKeywords as string) || (req.query.keyword as string) || "";
             const page = Number(req.query.page) || 1;
             const limit = Number(req.query.limit) || 10;
 

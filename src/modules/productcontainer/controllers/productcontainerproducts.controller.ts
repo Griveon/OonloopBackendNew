@@ -25,7 +25,7 @@ export class ProductContainerProductsController {
                 Number(req.query.limit) || 20;
 
             const search =
-                (req.query.search as string) || "";
+                (req.query.search as string) || (req.query.searchKeywords as string) || (req.query.keyword as string) || "";
 
             const result =
                 await this.service.getProducts(

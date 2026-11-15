@@ -97,7 +97,7 @@ export interface IProduct {
     viewCount?: number;
     soldCount?: number;
     availability: any;
-    searchKeywords: any;
+    searchKeywords?: string[];
 }
 
 export type ProductAvailabilityType = "always" | "scheduled";

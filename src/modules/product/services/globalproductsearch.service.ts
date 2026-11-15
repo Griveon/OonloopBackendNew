@@ -7,12 +7,14 @@ export class ProductSearchService {
     async SearchProducts(
         keyword: string,
         page: number,
-        limit: number
+        limit: number,
+        searchKeywords?: string | string[]
     ) {
         return await this.repository.SearchProducts(
             keyword,
             page,
-            limit
+            limit,
+            searchKeywords
         );
     }
 }
