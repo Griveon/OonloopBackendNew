@@ -864,12 +864,12 @@ test("Manual Delivery - Updating dropoff destination in CREATED status recalcula
 
     const initialDistanceKm = delivery.distance.valueKm;
 
-    // Update with new dropoff coordinates further away
+    // Update with new dropoff coordinates (within 7km)
     const updated = await service.updateDelivery(delivery._id, vendorUserId, {
         dropoff: {
             addressLine1: "Updated address in Chhani",
-            latitude: 22.3700,
-            longitude: 73.1900,
+            latitude: 22.3500,
+            longitude: 73.1812,
         },
         customerNotes: "Ring doorbell twice.",
     });
@@ -1577,6 +1577,99 @@ test("Manual Delivery - calculateDistanceSchema validates various dropoff link f
         dropoff: { latitude: "12.8646", longitude: "80.0618" },
     });
     assert.equal(res4.success, true);
+});
+
+test("Manual Delivery - Distance validation rejects order placement above 7km and allows <= 7km", async () => {
+    const { service } = createManualDeliveryTestHarness();
+
+    // 1. Order placement with distance > 7km must be rejected
+    // Vendor is at (22.3072, 73.1812). Dropoff at (22.2000, 73.1812) is ~11.9 km (> 7km)
+    await assert.rejects(
+        service.createManualDelivery(vendorUserId, {
+            customer: {
+                name: "Far Customer",
+                mobileNumber: "9876543210",
+            },
+            dropoff: {
+                addressLine1: "Far Away Street",
+                city: "Vadodara",
+                latitude: 22.2000,
+                longitude: 73.1812,
+            },
+        }),
+        (err: any) => {
+            assert.equal(err.statusCode, 400);
+            assert.match(
+                err.message,
+                /Delivery distance exceeds 7 km\. Please change location that is nearby the store\./i
+            );
+            return true;
+        }
+    );
+
+    // 2. Order placement with distance <= 7km must succeed
+    // Dropoff at (22.3000, 73.1812) is ~0.8 km (<= 7km)
+    const validDelivery = await service.createManualDelivery(vendorUserId, {
+        customer: {
+            name: "Nearby Customer",
+            mobileNumber: "9876543210",
+        },
+        dropoff: {
+            addressLine1: "Nearby Street",
+            city: "Vadodara",
+            latitude: 22.3000,
+            longitude: 73.1812,
+        },
+    });
+
+    assert.ok(validDelivery._id);
+    assert.ok(validDelivery.distance.valueKm !== null && validDelivery.distance.valueKm <= 7);
+
+    // 3. Updating an existing order dropoff to > 7km must be rejected
+    await assert.rejects(
+        service.updateDelivery(validDelivery._id, vendorUserId, {
+            dropoff: {
+                addressLine1: "Updated Far Address",
+                latitude: 22.2000,
+                longitude: 73.1812,
+            },
+        }),
+        (err: any) => {
+            assert.equal(err.statusCode, 400);
+            assert.match(
+                err.message,
+                /Delivery distance exceeds 7 km\. Please change location that is nearby the store\./i
+            );
+            return true;
+        }
+    );
+
+    // 4. calculateDistancePreview returns isDeliverable: false and warning for > 7km
+    const farPreview = await service.calculateDistancePreview(vendorUserId, {
+        dropoff: {
+            latitude: 22.2000,
+            longitude: 73.1812,
+        },
+    });
+
+    assert.equal(farPreview.isDeliverable, false);
+    assert.equal(farPreview.maxDistanceKm, 7);
+    assert.ok(farPreview.warnings && farPreview.warnings.length > 0);
+    assert.match(
+        farPreview.warnings[0],
+        /Delivery distance exceeds 7 km\. Please change location that is nearby the store\./i
+    );
+
+    // 5. calculateDistancePreview returns isDeliverable: true for <= 7km
+    const nearPreview = await service.calculateDistancePreview(vendorUserId, {
+        dropoff: {
+            latitude: 22.3000,
+            longitude: 73.1812,
+        },
+    });
+
+    assert.equal(nearPreview.isDeliverable, true);
+    assert.equal(nearPreview.maxDistanceKm, 7);
 });
 
 

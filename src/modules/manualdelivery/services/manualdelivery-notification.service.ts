@@ -1,5 +1,10 @@
 import { Types } from "mongoose";
 import { FirebaseTokenService } from "../../notification/services/firebasetoken.service.js";
+import {
+    NOTIFICATION_CHANNELS,
+    NOTIFICATION_CLICK_ACTIONS,
+    NOTIFICATION_SOUNDS,
+} from "../../notification/constants/notification-sound.constants.js";
 import type { IManualDeliveryDocument } from "../interfaces/manualdelivery.interface.js";
 
 export class ManualDeliveryNotificationService {
@@ -39,9 +44,9 @@ export class ManualDeliveryNotificationService {
                 pickupCity,
                 dropoffCity,
                 distanceKm,
-                sound: "order_alert",
-                channelId: "new_paid_orders_v1",
-                click_action: "FLUTTER_NOTIFICATION_CLICK",
+                sound: NOTIFICATION_SOUNDS.ORDER_ALERT,
+                channelId: NOTIFICATION_CHANNELS.ORDER_ALERT,
+                click_action: NOTIFICATION_CLICK_ACTIONS.FLUTTER,
             };
 
             const result = await this.firebaseTokenService.sendDataNotificationToRole({
@@ -98,9 +103,9 @@ export class ManualDeliveryNotificationService {
                     deliveryId,
                     deliveryNumber,
                     storeName,
-                    sound: "order_alert",
-                    channelId: "new_paid_orders_v1",
-                    click_action: "FLUTTER_NOTIFICATION_CLICK",
+                    sound: NOTIFICATION_SOUNDS.ORDER_ALERT,
+                    channelId: NOTIFICATION_CHANNELS.ORDER_ALERT,
+                    click_action: NOTIFICATION_CLICK_ACTIONS.FLUTTER,
                 },
             });
 
@@ -152,9 +157,9 @@ export class ManualDeliveryNotificationService {
                     deliveryId,
                     deliveryNumber,
                     status,
-                    sound: "order_alert",
-                    channelId: "new_paid_orders_v1",
-                    click_action: "FLUTTER_NOTIFICATION_CLICK",
+                    sound: NOTIFICATION_SOUNDS.ORDER_ALERT,
+                    channelId: NOTIFICATION_CHANNELS.ORDER_ALERT,
+                    click_action: NOTIFICATION_CLICK_ACTIONS.FLUTTER,
                 },
             });
 

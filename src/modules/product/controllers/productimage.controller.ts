@@ -36,7 +36,8 @@ export class ProductImageController {
             const product = await ProductModel.findById(productId);
             if (product) {
                 const urls: any = await uploadProductImagesToR2(files, product.vendorId);
-                const updatedProduct: any = await this.service.upload(productId, urls);
+                const primaryBuffer = files[0]?.buffer;
+                const updatedProduct: any = await this.service.upload(productId, urls, primaryBuffer);
                 return res.status(201).json(
                     ResponseUtil.created("Product images uploaded successfully", updatedProduct.images)
                 );

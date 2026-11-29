@@ -13,6 +13,8 @@ import {
     TERMINAL_STATUSES,
     EDITABLE_STATUSES,
     calculateManualDeliveryPricing,
+    MANUAL_DELIVERY_MAX_DISTANCE_KM,
+    MANUAL_DELIVERY_DISTANCE_EXCEEDED_MESSAGE,
     type ManualDeliveryStatus,
 } from "../constants/manualdelivery.constants.js";
 import type {
@@ -458,8 +460,22 @@ export class ManualDeliveryService {
             );
         }
 
+        const isDeliverable =
+            typeof distance.valueKm === "number"
+                ? distance.valueKm <= MANUAL_DELIVERY_MAX_DISTANCE_KM
+                : true;
+
+        if (
+            typeof distance.valueKm === "number" &&
+            distance.valueKm > MANUAL_DELIVERY_MAX_DISTANCE_KM
+        ) {
+            warnings.push(MANUAL_DELIVERY_DISTANCE_EXCEEDED_MESSAGE);
+        }
+
         return {
             ...distance,
+            isDeliverable,
+            maxDistanceKm: MANUAL_DELIVERY_MAX_DISTANCE_KM,
             pickup: {
                 source: pickupSource,
                 storeName: storeInfo?.storeName,
@@ -676,6 +692,17 @@ export class ManualDeliveryService {
             pickupCoords,
             dropoffCoords
         );
+
+        // Validate maximum allowed delivery distance (7 km)
+        if (
+            typeof distance.valueKm === "number" &&
+            distance.valueKm > MANUAL_DELIVERY_MAX_DISTANCE_KM
+        ) {
+            throw new AppError(
+                MANUAL_DELIVERY_DISTANCE_EXCEEDED_MESSAGE,
+                400
+            );
+        }
 
         // Calculate distance-based pricing (delivery fee + platform fee ₹3 + 18% GST)
         const pricing = calculateManualDeliveryPricing(distance.valueKm);
@@ -929,6 +956,18 @@ export class ManualDeliveryService {
                 pickupCoords,
                 dropoffCoords
             );
+
+            // Validate maximum allowed delivery distance (7 km)
+            if (
+                typeof newDistance.valueKm === "number" &&
+                newDistance.valueKm > MANUAL_DELIVERY_MAX_DISTANCE_KM
+            ) {
+                throw new AppError(
+                    MANUAL_DELIVERY_DISTANCE_EXCEEDED_MESSAGE,
+                    400
+                );
+            }
+
             setDoc["distance"] = newDistance;
             if (delivery.paymentStatus !== MANUAL_DELIVERY_PAYMENT_STATUS.PAID) {
                 setDoc["pricing"] = calculateManualDeliveryPricing(newDistance.valueKm);

@@ -1,5 +1,10 @@
 import { VendorOrderRepository } from "../repository/vendororders.repository.js";
 import { FirebaseTokenService } from "../../notification/services/firebasetoken.service.js";
+import {
+    NOTIFICATION_CHANNELS,
+    NOTIFICATION_CLICK_ACTIONS,
+    NOTIFICATION_SOUNDS,
+} from "../../notification/constants/notification-sound.constants.js";
 import { DriverProfileModel } from "../../driverprofile/models/driverprofile.model.js";
 import { OrderWhatsAppService } from "./orderwhatsapp.service.js";
 
@@ -1640,11 +1645,11 @@ export class VendorOrderService {
                 ||
                 "",
 
-            sound: "order_alert",
-            channelId: "new_paid_orders_v1",
+            sound: NOTIFICATION_SOUNDS.ORDER_ALERT,
+            channelId: NOTIFICATION_CHANNELS.ORDER_ALERT,
 
             click_action:
-                "FLUTTER_NOTIFICATION_CLICK",
+                NOTIFICATION_CLICK_ACTIONS.FLUTTER,
         };
     }
 }

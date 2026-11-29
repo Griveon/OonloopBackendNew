@@ -1,5 +1,6 @@
 import { ProductModel } from "../models/product.model.js";
 import type { IProductImage } from "../interfaces/product.interface.js";
+import { deleteOptimizedImagesFromR2 } from "../utils/productimageoptimization.util.js";
 
 export class ProductImageRepository {
 
@@ -25,6 +26,10 @@ export class ProductImageRepository {
         if (index === -1) throw new Error("Image not found");
 
         const removed = product.images.splice(index, 1);
+        if (removed[0]?.isPrimary) {
+            product.coverImage = null;
+            await deleteOptimizedImagesFromR2(productId).catch(() => {});
+        }
         await product.save();
         return removed[0];
     }

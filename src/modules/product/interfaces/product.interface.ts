@@ -36,6 +36,15 @@ export interface IProductVideo {
     createdAt?: Date;
     updatedAt?: Date;
 }
+// Reusable optimized image interface
+export interface IOptimizedImage {
+    url: string;
+    width: number;
+    height: number;
+    format: string;
+    size: number;
+}
+
 // Product image interface
 export interface IProductImage {
     productId?: Types.ObjectId;        // Optional here, used if images are stored separately
@@ -77,6 +86,7 @@ export interface IProduct {
     attributes?: IProductAttributes;
     images: IProductImage[];
     videos: IProductVideo[],
+    coverImage?: IOptimizedImage | null;
     mrp?: number;
     price?: number;
     customerSellingPrice?: number;
@@ -108,4 +118,32 @@ export interface IProductAvailability {
     toTime?: string;        // HH:mm
     fromMinutes?: number;   // calculated backend
     toMinutes?: number;     // calculated backend
+}
+
+/**
+ * Resolves the effective listing cover URL for a product,
+ * using the optimized coverImage URL when present, or falling back
+ * to the primary gallery image (or first gallery image).
+ */
+export function getProductCoverImageUrl(product: {
+    coverImage?: IOptimizedImage | null;
+    images?: IProductImage[];
+}): string | null {
+    if (product.coverImage?.url) {
+        return product.coverImage.url;
+    }
+    const primary = (product.images || []).find((img) => img.isPrimary);
+    return primary?.url || product.images?.[0]?.url || null;
+}
+
+/**
+ * Resolves the effective product detail image URL for a product,
+ * using the original primary gallery image (or first gallery image)
+ * stored in Cloudflare R2.
+ */
+export function getProductDetailImageUrl(product: {
+    images?: IProductImage[];
+}): string | null {
+    const primary = (product.images || []).find((img) => img.isPrimary);
+    return primary?.url || product.images?.[0]?.url || null;
 }

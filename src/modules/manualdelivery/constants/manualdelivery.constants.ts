@@ -36,12 +36,17 @@ export const MANUAL_DELIVERY_PRICING = {
     PLATFORM_FEE: 3,
     GST_PERCENT: 18,
     DEFAULT_DELIVERY_FEE: 29,
+    MAX_DISTANCE_KM: 7,
     TIERS: [
         { maxKm: 3, deliveryFee: 29 },
         { maxKm: 6, deliveryFee: 49 },
         { maxKm: Infinity, deliveryFee: 69 },
     ],
 } as const;
+
+export const MANUAL_DELIVERY_MAX_DISTANCE_KM = 7;
+export const MANUAL_DELIVERY_DISTANCE_EXCEEDED_MESSAGE =
+    "Delivery distance exceeds 7 km. Please change location that is nearby the store.";
 
 export function calculateManualDeliveryPricing(
     distanceKm: number | null | undefined

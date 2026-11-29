@@ -11,6 +11,11 @@ import {
     sendFirebaseNotificationToMultipleTokens,
     sendFirebaseNotificationToToken,
 } from "../utils/firebasepush.util.js";
+import {
+    resolvePushSoundAndChannel,
+    SOUND_TO_CHANNEL_MAP,
+    NOTIFICATION_CLICK_ACTIONS,
+} from "../constants/notification-sound.constants.js";
 
 import { UserModel } from "../../user/models/user.model.js";
 import { UserPreferenceModel } from "../../userpreference/models/userpreference.model.js";
@@ -99,18 +104,34 @@ export class FirebaseTokenService {
             throw new Error("Notification body is required");
         }
 
+        let notificationData: Record<string, any> = { ...(data.data || {}) };
+
         const user = await UserModel.findById(data.userId).select("role roles");
 
         if (user) {
             const isVendor =
                 user.role === "vendor" ||
                 (Array.isArray(user.roles) && user.roles.includes("vendor"));
+            const isDriver =
+                user.role === "driver" ||
+                (Array.isArray(user.roles) && user.roles.includes("driver"));
 
-            if (isVendor) {
-                const preferenceKey =
-                    typeof USER_PREFERENCES.VENDOR_ORDER_NOTIFICATIONS === "object"
+            if (isVendor || isDriver) {
+                const preferenceKey = isVendor
+                    ? (typeof USER_PREFERENCES.VENDOR_ORDER_NOTIFICATIONS === "object"
                         ? USER_PREFERENCES.VENDOR_ORDER_NOTIFICATIONS.key
-                        : USER_PREFERENCES.VENDOR_ORDER_NOTIFICATIONS;
+                        : USER_PREFERENCES.VENDOR_ORDER_NOTIFICATIONS)
+                    : (typeof USER_PREFERENCES.DRIVER_ORDER_NOTIFICATIONS === "object"
+                        ? USER_PREFERENCES.DRIVER_ORDER_NOTIFICATIONS.key
+                        : USER_PREFERENCES.DRIVER_ORDER_NOTIFICATIONS);
+
+                const soundPreferenceKey = isVendor
+                    ? (typeof USER_PREFERENCES.VENDOR_ORDER_NOTIFICATION_SOUND === "object"
+                        ? USER_PREFERENCES.VENDOR_ORDER_NOTIFICATION_SOUND.key
+                        : USER_PREFERENCES.VENDOR_ORDER_NOTIFICATION_SOUND)
+                    : (typeof USER_PREFERENCES.DRIVER_ORDER_NOTIFICATION_SOUND === "object"
+                        ? USER_PREFERENCES.DRIVER_ORDER_NOTIFICATION_SOUND.key
+                        : USER_PREFERENCES.DRIVER_ORDER_NOTIFICATION_SOUND);
 
                 const userPref = await UserPreferenceModel.findOne({ user: data.userId });
 
@@ -118,15 +139,30 @@ export class FirebaseTokenService {
                     const prefValue =
                         userPref.values instanceof Map
                             ? userPref.values.get(preferenceKey)
-                            : userPref.values[preferenceKey];
+                            : (userPref.values as any)[preferenceKey];
 
                     if (prefValue === false) {
                         return {
                             success: false,
-                            message:
-                                "Notification skipped: Vendor has disabled order notifications in preferences",
+                            message: `Notification skipped: ${isVendor ? "Vendor" : "Driver"} has disabled order notifications in preferences`,
                             result: null,
                         };
+                    }
+
+                    // Check if this notification is an order alert and if user has a custom sound preference
+                    const preferredSound =
+                        userPref.values instanceof Map
+                            ? userPref.values.get(soundPreferenceKey)
+                            : (userPref.values as any)[soundPreferenceKey];
+
+                    if (preferredSound) {
+                        const { isOrderAlert } = resolvePushSoundAndChannel(notificationData);
+                        if (isOrderAlert) {
+                            notificationData.sound = preferredSound;
+                            if (SOUND_TO_CHANNEL_MAP[preferredSound]) {
+                                notificationData.channelId = SOUND_TO_CHANNEL_MAP[preferredSound];
+                            }
+                        }
                     }
                 }
             }
@@ -159,7 +195,7 @@ export class FirebaseTokenService {
                 tokens,
                 title: data.title,
                 body: data.body,
-                data: this.sanitizeNotificationData(data.data || {}),
+                data: this.sanitizeNotificationData(notificationData),
             });
 
         return {
@@ -429,9 +465,15 @@ export class FirebaseTokenService {
             };
         }
 
-        const notificationData = this.sanitizeNotificationData({
+        const { sound, channelId, apnsSound } = resolvePushSoundAndChannel({
             sound: "order_alert",
             channelId: "new_paid_orders_v1",
+            ...data,
+        });
+
+        const notificationData = this.sanitizeNotificationData({
+            sound,
+            channelId,
             ...data,
             title,
             body,
@@ -466,8 +508,8 @@ export class FirebaseTokenService {
                 android: {
                     priority: "high",
                     notification: {
-                        channelId: "new_paid_orders_v1",
-                        sound: "order_alert",
+                        channelId,
+                        sound,
                     },
                 },
 
@@ -481,7 +523,7 @@ export class FirebaseTokenService {
                                 title,
                                 body,
                             },
-                            sound: "order_alert.wav",
+                            sound: apnsSound,
                             contentAvailable: true,
                         },
                     },
@@ -535,6 +577,110 @@ export class FirebaseTokenService {
         });
 
         return result;
+    }
+
+    /**
+     * Sends a test order alert push notification to test and preview how a sound
+     * rings on real devices (supporting both .mpeg and .wav, custom sound, and custom channels).
+     */
+    async sendTestSoundNotification({
+        userId,
+        token,
+        sound,
+        channelId,
+        apnsSound,
+        title,
+        body,
+    }: {
+        userId?: string | null | undefined;
+        token?: string | undefined;
+        sound?: string | undefined;
+        channelId?: string | undefined;
+        apnsSound?: string | undefined;
+        title?: string | undefined;
+        body?: string | undefined;
+    }) {
+        let targetSound = sound;
+
+        // If sound wasn't explicitly provided, read user's preferred sound from DB
+        if (!targetSound && userId) {
+            const userPref = await UserPreferenceModel.findOne({ user: userId });
+            if (userPref && userPref.values) {
+                const soundPrefKey =
+                    typeof USER_PREFERENCES.VENDOR_ORDER_NOTIFICATION_SOUND === "object"
+                        ? USER_PREFERENCES.VENDOR_ORDER_NOTIFICATION_SOUND.key
+                        : USER_PREFERENCES.VENDOR_ORDER_NOTIFICATION_SOUND;
+
+                targetSound =
+                    userPref.values instanceof Map
+                        ? userPref.values.get(soundPrefKey)
+                        : (userPref.values as any)[soundPrefKey];
+            }
+        }
+
+        const resolved = resolvePushSoundAndChannel({
+            type: "NEW_VENDOR_ORDER",
+            sound: targetSound,
+            channelId,
+            apnsSound,
+        });
+
+        const notificationTitle =
+            title || `Test Order Sound (${resolved.sound})`;
+        const notificationBody =
+            body ||
+            `Sound: "${resolved.sound}", Channel: "${resolved.channelId}", iOS APNs: "${resolved.apnsSound}"`;
+
+        const pushData = {
+            type: "NEW_VENDOR_ORDER",
+            eventType: "SOUND_TEST",
+            isTest: "true",
+            screen: "VENDOR_ORDER_DETAILS",
+            sound: resolved.sound,
+            channelId: resolved.channelId,
+            apnsSound: resolved.apnsSound,
+            click_action: NOTIFICATION_CLICK_ACTIONS.FLUTTER,
+        };
+
+        // 1. Direct device token test
+        if (token) {
+            const pushResult = await sendFirebaseNotificationToToken({
+                token,
+                title: notificationTitle,
+                body: notificationBody,
+                data: pushData,
+            });
+
+            return {
+                success: true,
+                message: "Test sound notification sent to device token successfully",
+                target: "token",
+                token,
+                resolved,
+                pushResult,
+            };
+        }
+
+        // 2. User active tokens test
+        if (!userId) {
+            throw new Error("Either a logged-in user or a device token is required to test push sound");
+        }
+
+        const pushResult = await this.sendNotificationToUser({
+            userId,
+            title: notificationTitle,
+            body: notificationBody,
+            data: pushData,
+        });
+
+        return {
+            success: pushResult.success,
+            message: pushResult.message,
+            target: "user",
+            userId,
+            resolved,
+            pushResult,
+        };
     }
 
     private async findActiveUsersByRole(role: string) {

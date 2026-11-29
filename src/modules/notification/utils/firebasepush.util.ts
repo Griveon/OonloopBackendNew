@@ -11,6 +11,21 @@ import {
     type Message,
     type MulticastMessage,
 } from "firebase-admin/messaging";
+import {
+    resolvePushSoundAndChannel,
+    NOTIFICATION_SOUNDS,
+    NOTIFICATION_CHANNELS,
+    ORDER_ALERT_TYPES_SET,
+    type ResolvedPushSoundAndChannel,
+} from "../constants/notification-sound.constants.js";
+
+export {
+    resolvePushSoundAndChannel,
+    NOTIFICATION_SOUNDS,
+    NOTIFICATION_CHANNELS,
+    ORDER_ALERT_TYPES_SET,
+    type ResolvedPushSoundAndChannel,
+};
 
 dotenv.config();
 
@@ -83,56 +98,7 @@ const normalizeData = (data: Record<string, any> = {}): Record<string, string> =
     return safeData;
 };
 
-const ORDER_ALERT_TYPES = new Set([
-    "DRIVER_NEW_PAID_ORDER",
-    "DRIVER_NEW_MANUAL_DELIVERY",
-    "MANUAL_DELIVERY_ASSIGNED",
-    "NEW_DELIVERY_ORDER_AVAILABLE",
-    "NEW_VENDOR_ORDER",
-    "VENDOR_NEW_ORDER",
-    "VENDOR_ORDER",
-    "VENDOR_ORDER_STATUS_UPDATED",
-    "MANUAL_DELIVERY_STATUS_UPDATED",
-]);
-
-export const resolvePushSoundAndChannel = (data?: Record<string, any>) => {
-    const notificationType = data?.type;
-
-    const isOrderAlert = Boolean(
-        (notificationType && ORDER_ALERT_TYPES.has(notificationType)) ||
-        data?.sound === "order_alert" ||
-        data?.channelId === "new_paid_orders_v1" ||
-        (typeof notificationType === "string" &&
-            (notificationType.includes("ORDER") || notificationType.includes("MANUAL_DELIVERY")) &&
-            !notificationType.includes("ADMIN"))
-    );
-
-    const sound =
-        data?.sound && data.sound !== "default"
-            ? String(data.sound)
-            : isOrderAlert
-            ? "order_alert"
-            : "default";
-
-    const channelId =
-        data?.channelId && data.channelId !== "default"
-            ? String(data.channelId)
-            : isOrderAlert
-            ? "new_paid_orders_v1"
-            : "default";
-
-    const apnsSound =
-        sound === "order_alert"
-            ? "order_alert.wav"
-            : sound;
-
-    return {
-        isOrderAlert,
-        sound,
-        channelId,
-        apnsSound,
-    };
-};
+// resolvePushSoundAndChannel and sound/channel constants are imported from ../constants/notification-sound.constants.js
 
 export const sendFirebaseNotificationToToken = async ({
     token,

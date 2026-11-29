@@ -233,4 +233,35 @@ export class FirebaseTokenController {
                 .json(ResponseUtil.badRequest(error.message));
         }
     };
+
+    sendTestSoundNotification = async (req: Request, res: Response) => {
+        try {
+            const userId = this.getLoggedInUserId(req);
+            const { token, sound, channelId, apnsSound, title, body } = req.body;
+
+            const result =
+                await this.firebaseTokenService.sendTestSoundNotification({
+                    userId,
+                    token,
+                    sound,
+                    channelId,
+                    apnsSound,
+                    title,
+                    body,
+                });
+
+            return res
+                .status(200)
+                .json(
+                    ResponseUtil.success(
+                        "Test sound notification processed successfully",
+                        result
+                    )
+                );
+        } catch (error: any) {
+            return res
+                .status(400)
+                .json(ResponseUtil.badRequest(error.message));
+        }
+    };
 }

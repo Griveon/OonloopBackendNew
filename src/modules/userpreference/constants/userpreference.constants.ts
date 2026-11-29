@@ -62,10 +62,38 @@ export const USER_PREFERENCES = {
         type: "boolean",
         default: true,
     },
+
+    VENDOR_ORDER_NOTIFICATION_SOUND: {
+        key: "vendorOrderNotificationSound",
+        type: "string",
+        default: "order_alert",
+        allowed: [
+            "order_alert",
+            "order_alert.wav",
+            "order_alert.mpeg",
+            "order_alert_sound_v2",
+            "order_alert_sound_v2.wav",
+            "order_alert_sound_v2.mpeg",
+        ],
+    },
     
     DRIVER_ORDER_NOTIFICATIONS: {
         key: "isDriverWantsOrderNotifications",
         type: "boolean",
         default: true,
+    },
+
+    DRIVER_ORDER_NOTIFICATION_SOUND: {
+        key: "driverOrderNotificationSound",
+        type: "string",
+        default: "order_alert",
+        allowed: [
+            "order_alert",
+            "order_alert.wav",
+            "order_alert.mpeg",
+            "order_alert_sound_v2",
+            "order_alert_sound_v2.wav",
+            "order_alert_sound_v2.mpeg",
+        ],
     },
 } as const;

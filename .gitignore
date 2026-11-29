@@ -112,3 +112,6 @@ pids
 # ----------------------------
 
 .eslintcache
+
+scratch/
+reports/

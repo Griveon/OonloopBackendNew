@@ -1,5 +1,16 @@
 import mongoose, { Schema, Model } from "mongoose";
-import type { IProduct, IProductImage, IProductVariant, IProductAttributes, IGSTDetails, IProductVideo } from "../interfaces/product.interface.js";
+import type { IProduct, IProductImage, IProductVariant, IProductAttributes, IGSTDetails, IProductVideo, IOptimizedImage } from "../interfaces/product.interface.js";
+
+const optimizedImageSchema = new Schema<IOptimizedImage>(
+    {
+        url: { type: String, required: true },
+        width: { type: Number, required: true },
+        height: { type: Number, required: true },
+        format: { type: String, default: "webp" },
+        size: { type: Number, required: true },
+    },
+    { _id: false }
+);
 
 const imageSchema = new Schema<IProductImage>(
     {
@@ -149,6 +160,10 @@ const productSchema = new Schema<IProduct>(
         attributes: attributesSchema,
         images: { type: [imageSchema] },
         videos: { type: [videoSchema] },
+        coverImage: {
+            type: optimizedImageSchema,
+            default: null,
+        },
         mrp: { type: Number, default: 0 },
         price: { type: Number, min: 0 },
         customerSellingPrice: { type: Number, min: 0 },

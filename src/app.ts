@@ -4,6 +4,8 @@ import helmet from "helmet";
 import compression from "compression";
 
 import path from "path";
+import swaggerUi from "swagger-ui-express";
+import { swaggerSpec } from "./config/swagger.config.js";
 import { performanceMonitor } from "./middlewares/performance.middleware.js";
 
 import appRoutes from "./routes/app.routes.js";
@@ -20,6 +22,30 @@ app.use(performanceMonitor);
 app.use(
     "/mock-assets",
     express.static(path.resolve(process.cwd(), "src/mock_assets"))
+);
+
+/**
+ * Swagger / OpenAPI 3.0 Documentation
+ * Mounted before helmet() so Swagger UI assets & inline scripts are not blocked by default CSP.
+ */
+app.get("/api-docs.json", (_req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.send(swaggerSpec);
+});
+
+app.use(
+    "/api-docs",
+    swaggerUi.serve,
+    swaggerUi.setup(swaggerSpec, {
+        explorer: true,
+        swaggerOptions: {
+            persistAuthorization: true,
+            displayRequestDuration: true,
+            docExpansion: "none",
+            filter: true,
+        },
+        customSiteTitle: "Oonloop Backend API Docs",
+    })
 );
 
 /**

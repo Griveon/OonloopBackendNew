@@ -23,11 +23,102 @@ const controller = new ManualDeliveryDriverController();
  */
 
 // 1. Available deliveries to take (pool of unassigned deliveries in CREATED status)
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/available:
+ *   get:
+ *     summary: List available manual deliveries for drivers to take (also mounted at /api/v1/driverorders/manual-deliveries and /api/v1/manual-deliveries/driver)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - $ref: "#/components/parameters/LimitParam"
+ *       - $ref: "#/components/parameters/SearchParam"
+ *       - in: query
+ *         name: city
+ *         required: false
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: deliveryNumber
+ *         required: false
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: startDate
+ *         required: false
+ *         schema:
+ *           type: string
+ *           format: date-time
+ *       - in: query
+ *         name: endDate
+ *         required: false
+ *         schema:
+ *           type: string
+ *           format: date-time
+ *     responses:
+ *       200:
+ *         description: Available manual deliveries fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/PaginatedResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
 manualDeliveryDriverRoutes.get(
     "/available",
     authMiddleware,
     controller.getAvailableDeliveries
 );
+
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/available-orders:
+ *   get:
+ *     summary: List available manual deliveries (alias for /available)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - $ref: "#/components/parameters/LimitParam"
+ *       - $ref: "#/components/parameters/SearchParam"
+ *       - in: query
+ *         name: city
+ *         required: false
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: deliveryNumber
+ *         required: false
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: startDate
+ *         required: false
+ *         schema:
+ *           type: string
+ *           format: date-time
+ *       - in: query
+ *         name: endDate
+ *         required: false
+ *         schema:
+ *           type: string
+ *           format: date-time
+ *     responses:
+ *       200:
+ *         description: Available manual deliveries fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/PaginatedResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.get(
     "/available-orders",
     authMiddleware,
@@ -35,16 +126,97 @@ manualDeliveryDriverRoutes.get(
 );
 
 // 2. Active / Assigned deliveries for the authenticated driver
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries:
+ *   get:
+ *     summary: List manual deliveries assigned to the authenticated driver
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - $ref: "#/components/parameters/LimitParam"
+ *       - in: query
+ *         name: status
+ *         required: false
+ *         schema:
+ *           type: string
+ *           enum: [CREATED, ASSIGNED, ACCEPTED, PICKED_UP, OUT_FOR_DELIVERY, REACHED, DELIVERED, CANCELLED, FAILED]
+ *     responses:
+ *       200:
+ *         description: Driver manual deliveries fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/PaginatedResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.get(
     "/",
     authMiddleware,
     controller.getMyDeliveries
 );
+
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/orders:
+ *   get:
+ *     summary: List manual deliveries assigned to the authenticated driver (alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - $ref: "#/components/parameters/LimitParam"
+ *       - in: query
+ *         name: status
+ *         required: false
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Driver manual deliveries fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/PaginatedResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.get(
     "/orders",
     authMiddleware,
     controller.getMyDeliveries
 );
+
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/my-deliveries:
+ *   get:
+ *     summary: List manual deliveries assigned to the authenticated driver (alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - $ref: "#/components/parameters/LimitParam"
+ *       - in: query
+ *         name: status
+ *         required: false
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Driver manual deliveries fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/PaginatedResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.get(
     "/my-deliveries",
     authMiddleware,
@@ -52,6 +224,46 @@ manualDeliveryDriverRoutes.get(
 );
 
 // 3. Past completed / terminal delivery history
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/history:
+ *   get:
+ *     summary: List past completed or terminal manual deliveries for the driver
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - $ref: "#/components/parameters/LimitParam"
+ *       - $ref: "#/components/parameters/SearchParam"
+ *       - in: query
+ *         name: status
+ *         required: false
+ *         schema:
+ *           type: string
+ *           enum: [DELIVERED, CANCELLED, FAILED]
+ *       - in: query
+ *         name: startDate
+ *         required: false
+ *         schema:
+ *           type: string
+ *           format: date-time
+ *       - in: query
+ *         name: endDate
+ *         required: false
+ *         schema:
+ *           type: string
+ *           format: date-time
+ *     responses:
+ *       200:
+ *         description: Driver manual delivery history fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/PaginatedResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.get(
     "/history",
     authMiddleware,
@@ -59,6 +271,24 @@ manualDeliveryDriverRoutes.get(
 );
 
 // 4. Performance stats for the authenticated driver
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/stats:
+ *   get:
+ *     summary: Get manual delivery performance statistics for the authenticated driver
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Driver manual delivery stats fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.get(
     "/stats",
     authMiddleware,
@@ -66,6 +296,54 @@ manualDeliveryDriverRoutes.get(
 );
 
 // 5. Driver takes an available delivery (prefix-style aliases matching vendor orders)
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/take-order/{orderId}:
+ *   put:
+ *     summary: Take and accept an available manual delivery (prefix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Delivery taken and accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *   post:
+ *     summary: Take and accept an available manual delivery (prefix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Delivery taken and accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.put(
     "/take-order/:orderId",
     authMiddleware,
@@ -76,6 +354,55 @@ manualDeliveryDriverRoutes.post(
     authMiddleware,
     controller.takeOrder
 );
+
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/takeorder/{orderId}:
+ *   put:
+ *     summary: Take and accept an available manual delivery (compact prefix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Delivery taken and accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *   post:
+ *     summary: Take and accept an available manual delivery (compact prefix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Delivery taken and accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.put(
     "/takeorder/:orderId",
     authMiddleware,
@@ -88,12 +415,99 @@ manualDeliveryDriverRoutes.post(
 );
 
 // 6. Driver updates delivery status (prefix-style alias matching vendor orders)
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/update-delivery-status/{orderId}:
+ *   put:
+ *     summary: Update manual delivery milestone status (prefix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status:
+ *                 type: string
+ *                 enum: [PICKED_UP, OUT_FOR_DELIVERY, REACHED, DELIVERED, FAILED]
+ *               remark:
+ *                 type: string
+ *                 maxLength: 500
+ *               failureReason:
+ *                 type: string
+ *                 maxLength: 500
+ *     responses:
+ *       200:
+ *         description: Delivery status updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.put(
     "/update-delivery-status/:orderId",
     authMiddleware,
     validateUsingZOD(driverStatusUpdateSchema),
     controller.updateStatus
 );
+
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/updatedeliverystatus/{orderId}:
+ *   put:
+ *     summary: Update manual delivery milestone status (compact prefix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status:
+ *                 type: string
+ *                 enum: [PICKED_UP, OUT_FOR_DELIVERY, REACHED, DELIVERED, FAILED]
+ *               remark:
+ *                 type: string
+ *                 maxLength: 500
+ *               failureReason:
+ *                 type: string
+ *                 maxLength: 500
+ *     responses:
+ *       200:
+ *         description: Delivery status updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.put(
     "/updatedeliverystatus/:orderId",
     authMiddleware,
@@ -103,6 +517,46 @@ manualDeliveryDriverRoutes.put(
 
 // 7. Parameterized routes by delivery ID
 // Driver takes an available delivery (postfix-style)
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/{id}/take:
+ *   post:
+ *     summary: Take and accept an available manual delivery
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Delivery taken and accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *   put:
+ *     summary: Take and accept an available manual delivery
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Delivery taken and accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.post(
     "/:id/take",
     authMiddleware,
@@ -113,6 +567,47 @@ manualDeliveryDriverRoutes.put(
     authMiddleware,
     controller.takeOrder
 );
+
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/{id}/take-order:
+ *   post:
+ *     summary: Take and accept an available manual delivery (postfix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Delivery taken and accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *   put:
+ *     summary: Take and accept an available manual delivery (postfix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Delivery taken and accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.post(
     "/:id/take-order",
     authMiddleware,
@@ -125,6 +620,46 @@ manualDeliveryDriverRoutes.put(
 );
 
 // Driver accepts assignment
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/{id}/accept:
+ *   post:
+ *     summary: Accept an assigned manual delivery
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Delivery assignment accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *   put:
+ *     summary: Accept an assigned manual delivery
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Delivery assignment accepted successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.post(
     "/:id/accept",
     authMiddleware,
@@ -137,6 +672,66 @@ manualDeliveryDriverRoutes.put(
 );
 
 // Driver rejects assignment (resets to CREATED for reassignment)
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/{id}/reject:
+ *   post:
+ *     summary: Reject an assigned manual delivery (returns it to the available pool)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               reason:
+ *                 type: string
+ *                 maxLength: 500
+ *     responses:
+ *       200:
+ *         description: Delivery assignment rejected and returned to available pool
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *   put:
+ *     summary: Reject an assigned manual delivery (returns it to the available pool)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               reason:
+ *                 type: string
+ *                 maxLength: 500
+ *     responses:
+ *       200:
+ *         description: Delivery assignment rejected and returned to available pool
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.post(
     "/:id/reject",
     authMiddleware,
@@ -151,6 +746,80 @@ manualDeliveryDriverRoutes.put(
 );
 
 // Driver updates delivery milestone status (PICKED_UP, OUT_FOR_DELIVERY, REACHED, DELIVERED, FAILED)
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/{id}/status:
+ *   patch:
+ *     summary: Update manual delivery milestone status
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status:
+ *                 type: string
+ *                 enum: [PICKED_UP, OUT_FOR_DELIVERY, REACHED, DELIVERED, FAILED]
+ *               remark:
+ *                 type: string
+ *                 maxLength: 500
+ *               failureReason:
+ *                 type: string
+ *                 maxLength: 500
+ *     responses:
+ *       200:
+ *         description: Delivery status updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *   put:
+ *     summary: Update manual delivery milestone status
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status:
+ *                 type: string
+ *                 enum: [PICKED_UP, OUT_FOR_DELIVERY, REACHED, DELIVERED, FAILED]
+ *               remark:
+ *                 type: string
+ *                 maxLength: 500
+ *               failureReason:
+ *                 type: string
+ *                 maxLength: 500
+ *     responses:
+ *       200:
+ *         description: Delivery status updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.patch(
     "/:id/status",
     authMiddleware,
@@ -163,6 +832,46 @@ manualDeliveryDriverRoutes.put(
     validateUsingZOD(driverStatusUpdateSchema),
     controller.updateStatus
 );
+
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/{id}/update-delivery-status:
+ *   put:
+ *     summary: Update manual delivery milestone status (postfix alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status:
+ *                 type: string
+ *                 enum: [PICKED_UP, OUT_FOR_DELIVERY, REACHED, DELIVERED, FAILED]
+ *               remark:
+ *                 type: string
+ *                 maxLength: 500
+ *               failureReason:
+ *                 type: string
+ *                 maxLength: 500
+ *     responses:
+ *       200:
+ *         description: Delivery status updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.put(
     "/:id/update-delivery-status",
     authMiddleware,
@@ -171,11 +880,56 @@ manualDeliveryDriverRoutes.put(
 );
 
 // Get single delivery details (accessible for assigned driver OR available orders for any active driver)
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/{id}:
+ *   get:
+ *     summary: Get single manual delivery details for the authenticated driver
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Assigned manual delivery details fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.get(
     "/:id",
     authMiddleware,
     controller.getById
 );
+
+/**
+ * @swagger
+ * /api/v1/driver/manual-deliveries/details/{id}:
+ *   get:
+ *     summary: Get single manual delivery details for the authenticated driver (alias)
+ *     tags: [Manual Delivery Driver]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Assigned manual delivery details fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
 manualDeliveryDriverRoutes.get(
     "/details/:id",
     authMiddleware,

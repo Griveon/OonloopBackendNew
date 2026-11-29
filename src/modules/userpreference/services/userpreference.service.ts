@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { UserPreferenceRepository } from "../repositories/userpreference.repository.js";
 import { UserModel } from "../../user/models/user.model.js";
 import { USER_PREFERENCES } from "../constants/userpreference.constants.js";
+import { AVAILABLE_ORDER_SOUNDS } from "../../notification/constants/notification-sound.constants.js";
 
 export class UserPreferenceService {
     private repo: UserPreferenceRepository;
@@ -126,5 +127,10 @@ export class UserPreferenceService {
         await this.ensureUserExists(userId);
 
         return await this.repo.reset(userId);
+    }
+
+    // 🔔 Get available notification sounds
+    getAvailableNotificationSounds() {
+        return AVAILABLE_ORDER_SOUNDS;
     }
 }

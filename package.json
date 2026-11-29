@@ -4,7 +4,7 @@
   "type": "module",
   "main": "dist/server.js",
   "scripts": {
-    "test": "tsx --test src/tests/variant-cart-integrity.test.ts src/tests/vendor-category-ranking.test.ts src/tests/product-ranking.test.ts src/tests/performance-optimization.test.ts src/tests/manualdelivery.test.ts src/tests/product-search-keywords.test.ts",
+    "test": "tsx --test src/tests/variant-cart-integrity.test.ts src/tests/vendor-category-ranking.test.ts src/tests/product-ranking.test.ts src/tests/performance-optimization.test.ts src/tests/manualdelivery.test.ts src/tests/product-search-keywords.test.ts src/tests/product-cover-optimization.test.ts src/tests/product-keywords-migration.test.ts",
     "dev": "nodemon --watch src --exec tsx src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
@@ -12,7 +12,10 @@
     "migrate:product-pricing": "tsx src/scripts/migrate-product-pricing.ts",
     "migrate:vendorcategory-additional-handling": "tsx src/scripts/migrate-vendorcategory-additional-handling.ts",
     "migrate:product-sales": "tsx src/scripts/backfill-product-sales.ts",
-    "migrate:performance-indexes": "tsx src/scripts/migrate-performance-indexes.ts"
+    "migrate:performance-indexes": "tsx src/scripts/migrate-performance-indexes.ts",
+    "migrate:product-cover-images": "tsx src/scripts/backfill-optimized-product-images.ts",
+    "products:keywords:preview": "tsx src/scripts/update-product-search-keywords.ts --preview",
+    "products:keywords:update": "tsx src/scripts/update-product-search-keywords.ts --apply"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1021.0",
@@ -36,6 +39,8 @@
     "slugify": "^1.6.9",
     "socket.io": "^4.8.3",
     "streamifier": "^0.1.1",
+    "swagger-jsdoc": "^6.3.0",
+    "swagger-ui-express": "^5.0.1",
     "xlsx": "^0.18.5",
     "zod": "^4.3.6"
   },
@@ -49,6 +54,8 @@
     "@types/multer": "^2.1.0",
     "@types/node": "^25.3.5",
     "@types/streamifier": "^0.1.2",
+    "@types/swagger-jsdoc": "^6.0.4",
+    "@types/swagger-ui-express": "^4.1.8",
     "nodemon": "^3.1.14",
     "ts-node": "^10.9.2",
     "tsx": "^4.21.0",

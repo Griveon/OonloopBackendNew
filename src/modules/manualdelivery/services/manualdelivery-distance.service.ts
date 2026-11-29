@@ -72,6 +72,14 @@ export class ManualDeliveryDistanceService {
      * Attempts to query a road routing provider (Google Maps first priority, then OSRM).
      * Returns meters if successful, or null if unconfigured/failed.
      */
+    /**
+     * Attempts to query a road routing provider (Google Maps first priority, then OSRM).
+     * Optimizes route calculation to select the SHORTEST physical road route:
+     * 1. Evaluates TWO_WHEELER (motorcycle/scooter) and DRIVE modes in parallel.
+     * 2. Requests alternative routes (computeAlternativeRoutes / alternatives=true).
+     * 3. Calculates the minimum distance across all alternative routes.
+     * Returns meters if successful, or null if unconfigured/failed.
+     */
     async calculateRoadDistanceMeters(
         origin: ICoordinates,
         destination: ICoordinates
@@ -81,45 +89,74 @@ export class ManualDeliveryDistanceService {
 
         if (googleApiKey) {
             // 1a. Try Google Routes API (Modern, recommended by Google for new projects)
+            // Queries both TWO_WHEELER (motorcycle) and DRIVE modes with computeAlternativeRoutes: true
             try {
                 const routesUrl = `https://routes.googleapis.com/directions/v2:computeRoutes?key=${encodeURIComponent(googleApiKey)}`;
-                const routesResponse = await axios.post(
-                    routesUrl,
-                    {
-                        origin: {
-                            location: {
-                                latLng: {
-                                    latitude: origin.latitude,
-                                    longitude: origin.longitude,
+
+                const fetchRoutesForMode = async (travelMode: "TWO_WHEELER" | "DRIVE") => {
+                    const response = await axios.post(
+                        routesUrl,
+                        {
+                            origin: {
+                                location: {
+                                    latLng: {
+                                        latitude: origin.latitude,
+                                        longitude: origin.longitude,
+                                    },
                                 },
                             },
-                        },
-                        destination: {
-                            location: {
-                                latLng: {
-                                    latitude: destination.latitude,
-                                    longitude: destination.longitude,
+                            destination: {
+                                location: {
+                                    latLng: {
+                                        latitude: destination.latitude,
+                                        longitude: destination.longitude,
+                                    },
                                 },
                             },
+                            travelMode,
+                            routingPreference: "TRAFFIC_UNAWARE",
+                            computeAlternativeRoutes: true,
                         },
-                        travelMode: "DRIVE",
-                    },
-                    {
-                        headers: {
-                            "Content-Type": "application/json",
-                            "X-Goog-Api-Key": googleApiKey,
-                            "X-Goog-FieldMask": "routes.distanceMeters",
-                        },
-                        timeout: 3500,
+                        {
+                            headers: {
+                                "Content-Type": "application/json",
+                                "X-Goog-Api-Key": googleApiKey,
+                                "X-Goog-FieldMask": "routes.distanceMeters",
+                            },
+                            timeout: 3500,
+                        }
+                    );
+                    return response.data?.routes || [];
+                };
+
+                // Query TWO_WHEELER and DRIVE concurrently to find the shortest possible road distance
+                const [twoWheelerResult, driveResult] = await Promise.allSettled([
+                    fetchRoutesForMode("TWO_WHEELER"),
+                    fetchRoutesForMode("DRIVE"),
+                ]);
+
+                const candidateDistances: number[] = [];
+
+                if (twoWheelerResult.status === "fulfilled" && Array.isArray(twoWheelerResult.value)) {
+                    for (const r of twoWheelerResult.value) {
+                        if (typeof r?.distanceMeters === "number" && r.distanceMeters >= 0) {
+                            candidateDistances.push(r.distanceMeters);
+                        }
                     }
-                );
+                }
 
-                const distanceMeters =
-                    routesResponse.data?.routes?.[0]?.distanceMeters;
+                if (driveResult.status === "fulfilled" && Array.isArray(driveResult.value)) {
+                    for (const r of driveResult.value) {
+                        if (typeof r?.distanceMeters === "number" && r.distanceMeters >= 0) {
+                            candidateDistances.push(r.distanceMeters);
+                        }
+                    }
+                }
 
-                if (typeof distanceMeters === "number" && distanceMeters >= 0) {
+                if (candidateDistances.length > 0) {
+                    const shortestMeters = Math.min(...candidateDistances);
                     return {
-                        meters: Math.round(distanceMeters),
+                        meters: Math.round(shortestMeters),
                         provider: "google_routes",
                     };
                 }
@@ -133,48 +170,91 @@ export class ManualDeliveryDistanceService {
                 }
             }
 
-            // 1b. Try Google Distance Matrix API (Legacy fallback)
+            // 1b. Try Google Directions API (with alternatives=true & both two_wheeler and driving modes)
             try {
-                const url = `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${origin.latitude},${origin.longitude}&destinations=${destination.latitude},${destination.longitude}&key=${googleApiKey}`;
-                const response = await axios.get(url, { timeout: 3500 });
+                const fetchDirections = async (mode: "two_wheeler" | "driving") => {
+                    const url = `https://maps.googleapis.com/maps/api/directions/json?origin=${origin.latitude},${origin.longitude}&destination=${destination.latitude},${destination.longitude}&mode=${mode}&alternatives=true&key=${googleApiKey}`;
+                    const res = await axios.get(url, { timeout: 3500 });
+                    return res.data;
+                };
 
-                if (response.data?.status === "OK") {
-                    const element = response.data?.rows?.[0]?.elements?.[0];
-                    if (
-                        element &&
-                        element.status === "OK" &&
-                        element.distance?.value
-                    ) {
-                        return {
-                            meters: Math.round(element.distance.value),
-                            provider: "google_distance_matrix",
-                        };
+                const [twoWheelerDir, drivingDir] = await Promise.allSettled([
+                    fetchDirections("two_wheeler"),
+                    fetchDirections("driving"),
+                ]);
+
+                const candidateDistances: number[] = [];
+
+                const collectDistancesFromDirections = (data: any) => {
+                    if (data?.status === "OK" && Array.isArray(data.routes)) {
+                        for (const route of data.routes) {
+                            for (const leg of route.legs || []) {
+                                if (typeof leg.distance?.value === "number" && leg.distance.value >= 0) {
+                                    candidateDistances.push(leg.distance.value);
+                                }
+                            }
+                        }
                     }
-                } else if (response.data?.error_message) {
-                    console.warn(
-                        `[ManualDeliveryDistanceService] Google Distance Matrix warning: ${response.data.error_message}`
-                    );
+                };
+
+                if (twoWheelerDir.status === "fulfilled") {
+                    collectDistancesFromDirections(twoWheelerDir.value);
+                }
+                if (drivingDir.status === "fulfilled") {
+                    collectDistancesFromDirections(drivingDir.value);
+                }
+
+                if (candidateDistances.length > 0) {
+                    const shortestMeters = Math.min(...candidateDistances);
+                    return {
+                        meters: Math.round(shortestMeters),
+                        provider: "google_directions",
+                    };
                 }
             } catch (err: any) {
                 // Silently fall through to next fallback
             }
 
-            // 1c. Try Google Directions API (Alternative fallback)
+            // 1c. Try Google Distance Matrix API (with both two_wheeler and driving modes)
             try {
-                const url = `https://maps.googleapis.com/maps/api/directions/json?origin=${origin.latitude},${origin.longitude}&destination=${destination.latitude},${destination.longitude}&key=${googleApiKey}`;
-                const response = await axios.get(url, { timeout: 3500 });
+                const fetchMatrix = async (mode: "two_wheeler" | "driving") => {
+                    const url = `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${origin.latitude},${origin.longitude}&destinations=${destination.latitude},${destination.longitude}&mode=${mode}&key=${googleApiKey}`;
+                    const res = await axios.get(url, { timeout: 3500 });
+                    return res.data;
+                };
 
-                if (response.data?.status === "OK") {
-                    const leg = response.data?.routes?.[0]?.legs?.[0];
-                    if (leg && leg.distance?.value) {
-                        return {
-                            meters: Math.round(leg.distance.value),
-                            provider: "google_directions",
-                        };
+                const [twoWheelerMat, drivingMat] = await Promise.allSettled([
+                    fetchMatrix("two_wheeler"),
+                    fetchMatrix("driving"),
+                ]);
+
+                const candidateDistances: number[] = [];
+
+                const collectFromMatrix = (data: any) => {
+                    if (data?.status === "OK") {
+                        const elem = data?.rows?.[0]?.elements?.[0];
+                        if (elem && elem.status === "OK" && typeof elem.distance?.value === "number") {
+                            candidateDistances.push(elem.distance.value);
+                        }
                     }
+                };
+
+                if (twoWheelerMat.status === "fulfilled") {
+                    collectFromMatrix(twoWheelerMat.value);
+                }
+                if (drivingMat.status === "fulfilled") {
+                    collectFromMatrix(drivingMat.value);
+                }
+
+                if (candidateDistances.length > 0) {
+                    const shortestMeters = Math.min(...candidateDistances);
+                    return {
+                        meters: Math.round(shortestMeters),
+                        provider: "google_distance_matrix",
+                    };
                 }
             } catch (err: any) {
-                // Silently fall through to next provider
+                // Silently fall through to next fallback
             }
         }
 
@@ -184,19 +264,27 @@ export class ManualDeliveryDistanceService {
 
         if (osrmBaseUrl) {
             try {
-                // OSRM coordinates format is: longitude,latitude
-                const url = `${osrmBaseUrl.replace(/\/$/, "")}/route/v1/driving/${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}?overview=false`;
+                // OSRM with alternatives=true to find the shortest route
+                const url = `${osrmBaseUrl.replace(/\/$/, "")}/route/v1/driving/${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}?overview=false&alternatives=true`;
                 const response = await axios.get(url, { timeout: 3500 });
 
                 if (
                     response.data &&
                     response.data.routes &&
-                    response.data.routes[0]?.distance
+                    Array.isArray(response.data.routes) &&
+                    response.data.routes.length > 0
                 ) {
-                    const distanceMeters = Math.round(
-                        response.data.routes[0].distance
-                    );
-                    return { meters: distanceMeters, provider: "osrm" };
+                    const distances = response.data.routes
+                        .map((r: any) => r.distance)
+                        .filter((d: any) => typeof d === "number" && d >= 0);
+
+                    if (distances.length > 0) {
+                        const shortestMeters = Math.min(...distances);
+                        return {
+                            meters: Math.round(shortestMeters),
+                            provider: "osrm",
+                        };
+                    }
                 }
             } catch (err: any) {
                 // Silently fall through to fallback

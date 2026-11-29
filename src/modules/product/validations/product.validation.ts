@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+export const optimizedImageValidationSchema = z.object({
+    url: z.string(),
+    width: z.number(),
+    height: z.number(),
+    format: z.string(),
+    size: z.number(),
+});
+
 export const createProductSchema = z.object({
     vendorId: z.string().length(24),
     category: z.string().length(24),
@@ -15,6 +23,7 @@ export const createProductSchema = z.object({
         isPrimary: z.boolean().optional(),
         position: z.number().optional(),
     })).optional(),
+    coverImage: optimizedImageValidationSchema.nullable().optional(),
     mrp: z.number().optional(),
     price: z.number().optional(),
     customerSellingPrice: z.number().optional(),

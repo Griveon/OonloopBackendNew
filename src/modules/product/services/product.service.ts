@@ -14,12 +14,21 @@ import { isProductAvailableNow } from "../../vendor/utils/timetominutes.util.js"
 import { normalizeSearchKeywords } from "../utils/productsearch.util.js";
 import mongoose from "mongoose";
 import { appCache } from "../../../utils/cache.util.js";
+import { ProductImageOptimizationService } from "./productimageoptimization.service.js";
+import {
+    fetchImageBuffer,
+    uploadOptimizedCoverToR2,
+    deleteOptimizedImagesFromR2,
+} from "../utils/productimageoptimization.util.js";
+import type { IOptimizedImage } from "../interfaces/product.interface.js";
 
 export class ProductService {
     private repo: ProductRepository;
+    private imageOptimizationService: ProductImageOptimizationService;
 
     constructor() {
         this.repo = new ProductRepository();
+        this.imageOptimizationService = new ProductImageOptimizationService();
     }
 
     async calculateHandling(
@@ -187,7 +196,7 @@ export class ProductService {
         console.log("✅ Normalized Availability:", availability);
 
         // =========================================================
-        // 5️⃣ BUILD FINAL PRODUCT
+        // 5️⃣ BUILD FINAL PRODUCT & OPTIMIZE COVER IMAGE
         // =========================================================
         let rootCustomerSellingPrice = data.customerSellingPrice;
         let rootProductHandlingCharges = data.productHandlingCharges;
@@ -211,8 +220,26 @@ export class ProductService {
             }
         }
 
+        const productId = data._id && mongoose.isValidObjectId(data._id)
+            ? new mongoose.Types.ObjectId(data._id)
+            : new mongoose.Types.ObjectId();
+
+        // Identify explicitly selected cover image (isPrimary === true)
+        const primaryCoverImage = safeImages.find((img: any) => img.isPrimary === true);
+        let coverImage: IOptimizedImage | null = null;
+        let optimizedUploaded = false;
+
+        if (primaryCoverImage) {
+            const imageSource = data.coverImageBuffer || primaryCoverImage.url;
+            const imageBuffer = await fetchImageBuffer(imageSource);
+            const optimizationResult = await this.imageOptimizationService.optimizeCoverImage(imageBuffer);
+            coverImage = await uploadOptimizedCoverToR2(productId.toString(), optimizationResult);
+            optimizedUploaded = true;
+        }
+
         const productPayload = {
             ...data,
+            _id: productId,
 
             slug,
 
@@ -223,6 +250,7 @@ export class ProductService {
             images: safeImages,
             videos: safeVideos,
             variants: safeVariants,
+            coverImage: coverImage ?? null,
             searchKeywords: normalizeSearchKeywords(data.searchKeywords),
             ...(rootCustomerSellingPrice !== undefined ? { customerSellingPrice: rootCustomerSellingPrice } : {}),
             ...(rootProductHandlingCharges !== undefined ? { productHandlingCharges: rootProductHandlingCharges } : {}),
@@ -232,7 +260,16 @@ export class ProductService {
 
         console.log("📦 Final Product Payload Availability:", productPayload.availability);
 
-        return await this.repo.create(productPayload);
+        try {
+            return await this.repo.create(productPayload);
+        } catch (dbError) {
+            if (optimizedUploaded) {
+                await deleteOptimizedImagesFromR2(productId.toString()).catch((cleanupErr) => {
+                    console.error("Failed to cleanup R2 optimized images after DB failure:", cleanupErr);
+                });
+            }
+            throw dbError;
+        }
     }
 
 
@@ -376,9 +413,32 @@ export class ProductService {
                     position: img.position || 0,
                 }));
 
+            const existingPrimary = (existing.images || []).find((img: any) => img.isPrimary === true);
+            const newPrimary = safeImages.find((img: any) => img.isPrimary === true);
+
+            const imageUpdateFields: any = { images: safeImages };
+
+            if (newPrimary) {
+                const coverChanged = !existingPrimary || newPrimary.url !== existingPrimary.url;
+                const needsOptimization = coverChanged || !existing.coverImage;
+
+                if (needsOptimization) {
+                    const imageSource = (data as any).coverImageBuffer || newPrimary.url;
+                    const imageBuffer = await fetchImageBuffer(imageSource);
+                    const optimizationResult = await this.imageOptimizationService.optimizeCoverImage(imageBuffer);
+                    const uploadedCover = await uploadOptimizedCoverToR2(id, optimizationResult);
+                    imageUpdateFields.coverImage = uploadedCover;
+                }
+            } else if (existingPrimary || existing.coverImage) {
+                imageUpdateFields.coverImage = null;
+                await deleteOptimizedImagesFromR2(id).catch((err) => {
+                    console.error("Failed to delete R2 optimized images on cover removal:", err);
+                });
+            }
+
             await ProductModel.updateOne(
                 { _id: id },
-                { $set: { images: safeImages } }
+                { $set: imageUpdateFields }
             );
         }
 
