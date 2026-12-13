@@ -11,7 +11,7 @@ import {
     type IAdditionalHandlingConfig,
 } from "../utils/pricing.util.js";
 import { isProductAvailableNow } from "../../vendor/utils/timetominutes.util.js";
-import { normalizeSearchKeywords } from "../utils/productsearch.util.js";
+import { normalizeSearchKeywords, escapeRegex } from "../utils/productsearch.util.js";
 import mongoose from "mongoose";
 import { appCache } from "../../../utils/cache.util.js";
 import { ProductImageOptimizationService } from "./productimageoptimization.service.js";
@@ -807,5 +807,170 @@ export class ProductService {
             limit: result.limit ?? limit,
             totalPages: Math.ceil(result.total / limit) || (result.total > 0 ? 1 : 0),
         };
+    }
+
+    async getAdminProducts(query: any = {}) {
+        const page = Math.max(Number(query.page) || 1, 1);
+        const parsedLimit = Number(query.limit);
+        const limit =
+            Number.isFinite(parsedLimit) && parsedLimit > 0
+                ? Math.min(parsedLimit, 100)
+                : 20;
+
+        const filter: Record<string, any> = {};
+
+        if (query.filter && typeof query.filter === "string") {
+            try {
+                Object.assign(filter, JSON.parse(query.filter));
+            } catch {
+                throw new Error("Invalid filter JSON");
+            }
+        }
+
+        if (query.vendorId && mongoose.isValidObjectId(query.vendorId)) {
+            filter.vendorId = query.vendorId;
+        }
+        if (query.category && mongoose.isValidObjectId(query.category)) {
+            filter.category = query.category;
+        }
+        if (query.productCategory && mongoose.isValidObjectId(query.productCategory)) {
+            filter.productCategory = query.productCategory;
+        }
+
+        if (query.isActive === "true" || query.isActive === true) {
+            filter.isActive = true;
+        } else if (query.isActive === "false" || query.isActive === false) {
+            filter.isActive = false;
+        }
+
+        if (query.isFeatured === "true" || query.isFeatured === true) {
+            filter.isFeatured = true;
+        } else if (query.isFeatured === "false" || query.isFeatured === false) {
+            filter.isFeatured = false;
+        }
+
+        if (query.isTrending === "true" || query.isTrending === true) {
+            filter.isTrending = true;
+        } else if (query.isTrending === "false" || query.isTrending === false) {
+            filter.isTrending = false;
+        }
+
+        if (
+            query.isMainCatalogProduct === "true" ||
+            query.isMainCatalogProduct === true
+        ) {
+            filter.isMainCatalogProduct = true;
+        } else if (
+            query.isMainCatalogProduct === "false" ||
+            query.isMainCatalogProduct === false
+        ) {
+            filter.isMainCatalogProduct = false;
+        }
+
+        const search =
+            (query.search as string) ||
+            (query.searchKeywords as string) ||
+            (query.keyword as string) ||
+            "";
+
+        if (search.trim()) {
+            const regex = new RegExp(escapeRegex(search.trim()), "i");
+            const searchConditions = [
+                { name: regex },
+                { searchKeywords: regex },
+                { description: regex },
+                { slug: regex },
+            ];
+            if (filter.$or) {
+                filter.$and = filter.$and || [];
+                filter.$and.push({ $or: filter.$or }, { $or: searchConditions });
+                delete filter.$or;
+            } else {
+                filter.$or = searchConditions;
+            }
+        }
+
+        const allowedSortFields = new Set([
+            "createdAt",
+            "updatedAt",
+            "name",
+            "price",
+            "stock",
+            "soldCount",
+            "viewCount",
+        ]);
+        const sortBy = allowedSortFields.has(String(query.sortBy))
+            ? String(query.sortBy)
+            : "createdAt";
+        const sortOrder: 1 | -1 = query.sortOrder === "asc" ? 1 : -1;
+
+        return await this.repo.findAllForAdmin(filter, page, limit, {
+            [sortBy]: sortOrder,
+            _id: sortOrder,
+        });
+    }
+
+    async getAdminProductById(id: string) {
+        if (!mongoose.isValidObjectId(id)) {
+            throw new Error("Invalid product ID");
+        }
+        const product = await this.repo.findByIdPopulated(id);
+        if (!product) {
+            throw new Error("Product not found");
+        }
+        return product;
+    }
+
+    async updateAdminProduct(id: string, data: Partial<IProduct>) {
+        if (!mongoose.isValidObjectId(id)) {
+            throw new Error("Invalid product ID");
+        }
+        await this.update(id, data);
+        return await this.repo.findByIdPopulated(id);
+    }
+
+    async updateProductStatusFlags(
+        id: string,
+        flags: {
+            isActive?: boolean | undefined;
+            status?: "active" | "inactive" | undefined;
+            isFeatured?: boolean | undefined;
+            isTrending?: boolean | undefined;
+            isMainCatalogProduct?: boolean | undefined;
+        }
+    ) {
+        if (!mongoose.isValidObjectId(id)) {
+            throw new Error("Invalid product ID");
+        }
+
+        const existing = await this.repo.findById(id);
+        if (!existing) {
+            throw new Error("Product not found");
+        }
+
+        const updatePayload: Partial<IProduct> = {};
+
+        if (flags.status !== undefined) {
+            updatePayload.isActive = flags.status === "active";
+        }
+        if (flags.isActive !== undefined) {
+            updatePayload.isActive = flags.isActive;
+        }
+        if (flags.isFeatured !== undefined) {
+            updatePayload.isFeatured = flags.isFeatured;
+        }
+        if (flags.isTrending !== undefined) {
+            updatePayload.isTrending = flags.isTrending;
+        }
+        if (flags.isMainCatalogProduct !== undefined) {
+            updatePayload.isMainCatalogProduct = flags.isMainCatalogProduct;
+        }
+
+        await this.repo.update(id, updatePayload);
+        return await this.repo.findByIdPopulated(id);
+    }
+
+    async bulkToggleStatus(productIds: string[], isActive: boolean) {
+        return await this.repo.bulkUpdateActiveStatus(productIds, isActive);
     }
 }

@@ -41,3 +41,32 @@ export const createProductSchema = z.object({
     gst: z.any().optional(),
     searchKeywords: z.union([z.array(z.string()), z.string()]).optional(),
 });
+
+export const adminProductStatusSchema = z
+    .object({
+        isActive: z.boolean().optional(),
+        status: z.enum(["active", "inactive"]).optional(),
+        isFeatured: z.boolean().optional(),
+        isTrending: z.boolean().optional(),
+        isMainCatalogProduct: z.boolean().optional(),
+    })
+    .refine(
+        (data) =>
+            data.isActive !== undefined ||
+            data.status !== undefined ||
+            data.isFeatured !== undefined ||
+            data.isTrending !== undefined ||
+            data.isMainCatalogProduct !== undefined,
+        {
+            message:
+                "At least one status field (isActive, status, isFeatured, isTrending, isMainCatalogProduct) is required",
+        }
+    );
+
+export const adminBulkProductStatusSchema = z.object({
+    productIds: z
+        .array(z.string().length(24, "Each productId must be 24 characters"))
+        .min(1, "At least one productId is required")
+        .max(100, "Maximum 100 products per bulk update"),
+    isActive: z.boolean(),
+});

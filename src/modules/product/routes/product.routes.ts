@@ -1,10 +1,15 @@
 import { Router } from "express";
 
 import { authMiddleware } from "../../../middlewares/authmiddleware/auth.middleware.js";
+import { adminMiddleware } from "../../../middlewares/authmiddleware/admin.middleware.js";
 
 import { ProductController } from "../controllers/product.controller.js";
 
-import { createProductSchema } from "../validations/product.validation.js";
+import {
+    createProductSchema,
+    adminProductStatusSchema,
+    adminBulkProductStatusSchema,
+} from "../validations/product.validation.js";
 
 import { validateUsingZOD } from "../../../utils/zodvalidate.util.js";
 
@@ -1106,6 +1111,391 @@ productRoutes.put(
     "/status/:id",
     authMiddleware,
     controller.toggleStatus
+);
+
+/**
+ * @swagger
+ * /api/v1/product/activate/{id}:
+ *   put:
+ *     summary: Activate a product
+ *     description: Sets `isActive` to `true`. Also mounted at `/api/v1/products/activate/{id}`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Product activated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       404:
+ *         $ref: "#/components/responses/NotFound"
+ */
+productRoutes.put(
+    "/activate/:id",
+    authMiddleware,
+    controller.activate
+);
+
+/**
+ * @swagger
+ * /api/v1/product/deactivate/{id}:
+ *   put:
+ *     summary: Deactivate a product
+ *     description: Sets `isActive` to `false`. Also mounted at `/api/v1/products/deactivate/{id}`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Product deactivated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       404:
+ *         $ref: "#/components/responses/NotFound"
+ */
+productRoutes.put(
+    "/deactivate/:id",
+    authMiddleware,
+    controller.deactivate
+);
+
+/**
+ * ============================================================
+ * ADMIN PRODUCT MANAGEMENT APIS (ALL VENDOR PRODUCTS)
+ * ============================================================
+ */
+
+/**
+ * @swagger
+ * /api/v1/product/admin/all:
+ *   get:
+ *     summary: Get all vendor products for admin editor & management
+ *     description: >
+ *       Admin-only paginated listing across all vendors (includes active & inactive products by default),
+ *       populated with vendor info, vendor store profile, categories, unit, ribbon, and brand.
+ *       Also mounted at `/api/v1/products/admin/all`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - in: query
+ *         name: limit
+ *         required: false
+ *         schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+ *       - $ref: "#/components/parameters/SearchParam"
+ *       - in: query
+ *         name: vendorId
+ *         required: false
+ *         schema: { type: string }
+ *         description: Filter by vendor user ObjectId
+ *       - in: query
+ *         name: category
+ *         required: false
+ *         schema: { type: string }
+ *         description: Filter by VendorCategory ObjectId
+ *       - in: query
+ *         name: productCategory
+ *         required: false
+ *         schema: { type: string }
+ *         description: Filter by ProductCategory ObjectId
+ *       - in: query
+ *         name: isActive
+ *         required: false
+ *         schema: { type: string, enum: [all, "true", "false"], default: all }
+ *       - in: query
+ *         name: isFeatured
+ *         required: false
+ *         schema: { type: string, enum: ["true", "false"] }
+ *       - in: query
+ *         name: isTrending
+ *         required: false
+ *         schema: { type: string, enum: ["true", "false"] }
+ *       - in: query
+ *         name: isMainCatalogProduct
+ *         required: false
+ *         schema: { type: string, enum: ["true", "false"] }
+ *       - in: query
+ *         name: sortBy
+ *         required: false
+ *         schema:
+ *           type: string
+ *           enum: [createdAt, updatedAt, name, price, stock, soldCount, viewCount]
+ *           default: createdAt
+ *       - in: query
+ *         name: sortOrder
+ *         required: false
+ *         schema: { type: string, enum: [asc, desc], default: desc }
+ *     responses:
+ *       200:
+ *         description: Admin products fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/PaginatedResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+productRoutes.get(
+    "/admin/all",
+    authMiddleware,
+    adminMiddleware,
+    controller.adminGetAll
+);
+
+/**
+ * @swagger
+ * /api/v1/product/admin/get/{id}:
+ *   get:
+ *     summary: Get full populated product details for admin product editor
+ *     description: Admin-only endpoint. Also mounted at `/api/v1/products/admin/get/{id}`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Admin product fetched successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ *       404:
+ *         $ref: "#/components/responses/NotFound"
+ */
+productRoutes.get(
+    "/admin/get/:id",
+    authMiddleware,
+    adminMiddleware,
+    controller.adminGetById
+);
+
+/**
+ * @swagger
+ * /api/v1/product/admin/update/{id}:
+ *   put:
+ *     summary: Edit any vendor product (Admin Product Editor)
+ *     description: >
+ *       Admin-only endpoint to edit any vendor's product fields, variants, pricing, handling charges,
+ *       images, videos, availability, and catalog flags. Also mounted at `/api/v1/products/admin/update/{id}`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             description: Partial or full product fields to update
+ *     responses:
+ *       200:
+ *         description: Product updated successfully by admin
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ *       404:
+ *         $ref: "#/components/responses/NotFound"
+ */
+productRoutes.put(
+    "/admin/update/:id",
+    authMiddleware,
+    adminMiddleware,
+    controller.adminUpdate
+);
+
+/**
+ * @swagger
+ * /api/v1/product/admin/activate/{id}:
+ *   put:
+ *     summary: Activate a vendor product as admin
+ *     description: Admin-only endpoint setting `isActive` to `true`. Also mounted at `/api/v1/products/admin/activate/{id}`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Product activated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ *       404:
+ *         $ref: "#/components/responses/NotFound"
+ */
+productRoutes.put(
+    "/admin/activate/:id",
+    authMiddleware,
+    adminMiddleware,
+    controller.activate
+);
+
+/**
+ * @swagger
+ * /api/v1/product/admin/deactivate/{id}:
+ *   put:
+ *     summary: Deactivate a vendor product as admin
+ *     description: Admin-only endpoint setting `isActive` to `false`. Also mounted at `/api/v1/products/admin/deactivate/{id}`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Product deactivated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ *       404:
+ *         $ref: "#/components/responses/NotFound"
+ */
+productRoutes.put(
+    "/admin/deactivate/:id",
+    authMiddleware,
+    adminMiddleware,
+    controller.deactivate
+);
+
+/**
+ * @swagger
+ * /api/v1/product/admin/status/{id}:
+ *   put:
+ *     summary: Update product status and catalog visibility flags as admin
+ *     description: >
+ *       Admin-only endpoint to update `isActive` (or `status: "active" | "inactive"`), `isFeatured`,
+ *       `isTrending`, and `isMainCatalogProduct`. Also mounted at `/api/v1/products/admin/status/{id}`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               isActive:
+ *                 type: boolean
+ *               status:
+ *                 type: string
+ *                 enum: [active, inactive]
+ *               isFeatured:
+ *                 type: boolean
+ *               isTrending:
+ *                 type: boolean
+ *               isMainCatalogProduct:
+ *                 type: boolean
+ *     responses:
+ *       200:
+ *         description: Product status updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/ValidationError"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ *       404:
+ *         $ref: "#/components/responses/NotFound"
+ */
+productRoutes.put(
+    "/admin/status/:id",
+    authMiddleware,
+    adminMiddleware,
+    validateUsingZOD(adminProductStatusSchema),
+    controller.adminUpdateStatus
+);
+
+/**
+ * @swagger
+ * /api/v1/product/admin/bulk-status:
+ *   put:
+ *     summary: Bulk activate or deactivate vendor products as admin
+ *     description: Admin-only endpoint to update `isActive` for up to 100 products at once. Also mounted at `/api/v1/products/admin/bulk-status`.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [productIds, isActive]
+ *             properties:
+ *               productIds:
+ *                 type: array
+ *                 minItems: 1
+ *                 maxItems: 100
+ *                 items:
+ *                   type: string
+ *               isActive:
+ *                 type: boolean
+ *     responses:
+ *       200:
+ *         description: Bulk product status updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: "#/components/schemas/ApiSuccessResponse"
+ *       400:
+ *         $ref: "#/components/responses/ValidationError"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+productRoutes.put(
+    "/admin/bulk-status",
+    authMiddleware,
+    adminMiddleware,
+    validateUsingZOD(adminBulkProductStatusSchema),
+    controller.adminBulkStatus
 );
 
 /**

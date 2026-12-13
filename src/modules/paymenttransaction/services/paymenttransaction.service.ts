@@ -19,18 +19,90 @@ import { recordOrderSales } from "../../order/services/ordersales.service.js";
 import { UserModel } from "../../user/models/user.model.js";
 import { ManualDeliveryNotificationService } from "../../manualdelivery/services/manualdelivery-notification.service.js";
 import { calculateManualDeliveryPricing } from "../../manualdelivery/constants/manualdelivery.constants.js";
+import type { PaymentCaptureMetadata } from "../repositories/paymenttransaction.repository.js";
+
+const SUPPORTED_WEBHOOK_EVENTS = new Set([
+    "payment.authorized",
+    "payment.captured",
+    "payment.failed",
+    "payment.pending",
+    "payment.updated",
+    "order.paid",
+]);
 
 export class PaymentTransactionService {
     private repo: PaymentTransactionRepository;
     private subscriptionService: VendorSubscriptionService;
     private firebaseTokenService: FirebaseTokenService;
     private manualDeliveryNotificationService: ManualDeliveryNotificationService;
+    private inFlightLocks = new Map<string, Promise<any>>();
 
     constructor() {
         this.repo = new PaymentTransactionRepository();
         this.subscriptionService = new VendorSubscriptionService();
         this.firebaseTokenService = new FirebaseTokenService();
         this.manualDeliveryNotificationService = new ManualDeliveryNotificationService();
+    }
+
+    protected createRazorpayClient(keyId: string, keySecret: string): any {
+        return new Razorpay({
+            key_id: keyId,
+            key_secret: keySecret,
+        });
+    }
+
+    private async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+        const existing = this.inFlightLocks.get(key);
+        if (existing) {
+            return (await existing) as T;
+        }
+        const promise = fn().finally(() => {
+            if (this.inFlightLocks.get(key) === promise) {
+                this.inFlightLocks.delete(key);
+            }
+        });
+        this.inFlightLocks.set(key, promise);
+        return await promise;
+    }
+
+    private async runInOptionalTransaction<T>(
+        fn: (session?: mongoose.ClientSession) => Promise<T>
+    ): Promise<T> {
+        const topologyType = (
+            mongoose.connection as any
+        )?.getClient?.()?.topology?.description?.type;
+
+        // Standalone ("Single") MongoDB deployments do not support multi-document
+        // transactions or retryable writes; fall back to atomic conditional updates.
+        if (!topologyType || topologyType === "Single" || topologyType === "Unknown") {
+            return await fn(undefined);
+        }
+
+        let session: mongoose.ClientSession | undefined;
+        try {
+            session = await mongoose.startSession();
+            let result!: T;
+            await session.withTransaction(async () => {
+                result = await fn(session);
+            });
+            return result;
+        } catch (error: any) {
+            const msg = String(error?.message || "");
+            const isUnsupportedTxn =
+                msg.includes("Transaction numbers are only allowed on a replica set") ||
+                msg.includes("transactions are not supported") ||
+                msg.includes("does not support retryable writes") ||
+                msg.includes("retryWrites=false") ||
+                error?.code === 20;
+            if (isUnsupportedTxn) {
+                return await fn(undefined);
+            }
+            throw error;
+        } finally {
+            if (session) {
+                await session.endSession().catch(() => {});
+            }
+        }
     }
 
     async createTransaction(data: any) {
@@ -1164,7 +1236,11 @@ export class PaymentTransactionService {
         await cart.save();
     }
 
-    private async finalizeOrderPayment(transaction: any, razorpayPaymentId: string) {
+    private async finalizeOrderPayment(
+        transaction: any,
+        razorpayPaymentId: string,
+        captureMeta?: PaymentCaptureMetadata
+    ) {
         const { orderId, userId } = transaction.metadata || {};
 
         if (!orderId || !userId) {
@@ -1177,19 +1253,68 @@ export class PaymentTransactionService {
             throw new Error("Order not found");
         }
 
-        // These repository methods are idempotent. If the mobile callback and
-        // Razorpay webhook arrive together, the payment/order is updated once.
-        await this.repo.markSuccess(
-            transaction._id.toString(),
-            razorpayPaymentId
-        );
+        // Prevent another payment attempt from overwriting an already-paid order.
+        if (
+            orderBefore.paymentStatus === "success" &&
+            orderBefore.paymentTransaction &&
+            orderBefore.paymentTransaction.toString() !== transaction._id.toString()
+        ) {
+            await this.repo.markSuccess(
+                transaction._id.toString(),
+                razorpayPaymentId,
+                {
+                    ...captureMeta,
+                    razorpayPaymentStatus: "duplicate_captured",
+                }
+            );
+            return {
+                success: true,
+                message: "Order already verified by another payment attempt",
+                alreadyProcessed: true,
+                duplicatePaymentDetected: true,
+                orderId: orderBefore._id,
+                paymentTransaction: transaction._id,
+                razorpayPaymentId,
+            };
+        }
 
-        const paidOrderResult: any = await this.repo.markOrderPaid(
-            orderId.toString(),
-            transaction._id.toString()
-        );
-        const updatedOrder = paidOrderResult?.order;
-        const paymentStatusChanged = paidOrderResult?.paymentStatusChanged === true;
+        const mergedCaptureMeta: PaymentCaptureMetadata = {
+            razorpayPaymentId,
+            razorpayOrderId:
+                captureMeta?.razorpayOrderId || transaction.externalOrderId,
+            razorpayPaymentStatus:
+                captureMeta?.razorpayPaymentStatus || "captured",
+            paymentCapturedAt: captureMeta?.paymentCapturedAt || new Date(),
+            ...(captureMeta?.razorpayPaymentMethod
+                ? { razorpayPaymentMethod: captureMeta.razorpayPaymentMethod }
+                : {}),
+            ...(captureMeta?.webhookEventId
+                ? { webhookEventId: captureMeta.webhookEventId }
+                : {}),
+        };
+
+        const { updatedOrder, paymentStatusChanged } =
+            await this.runInOptionalTransaction(async (session) => {
+                await this.repo.markSuccess(
+                    transaction._id.toString(),
+                    razorpayPaymentId,
+                    mergedCaptureMeta,
+                    session
+                );
+
+                const paidOrderResult: any = await this.repo.markOrderPaid(
+                    orderId.toString(),
+                    transaction._id.toString(),
+                    mergedCaptureMeta,
+                    session
+                );
+
+                return {
+                    updatedOrder: paidOrderResult?.order,
+                    paymentStatusChanged: paidOrderResult?.paymentStatusChanged === true,
+                };
+            });
+
         const alreadyProcessed = !paymentStatusChanged;
 
         // $pull is naturally safe to repeat and keeps the cart correct even if
@@ -1202,6 +1327,16 @@ export class PaymentTransactionService {
         // Avoid duplicate notifications on normal retries. The repository also
         // prevents duplicate payment tracking-history rows.
         if (paymentStatusChanged) {
+            console.info(
+                JSON.stringify({
+                    event: "order.payment.synchronized",
+                    orderId: orderId.toString(),
+                    transactionId: transaction._id.toString(),
+                    razorpayPaymentId,
+                    source: mergedCaptureMeta.webhookEventId ? "webhook" : "frontend_verify",
+                })
+            );
+
             void recordOrderSales(orderId.toString()).catch((err) =>
                 console.error("Failed to record order sales on payment confirmation:", err)
             );
@@ -1236,278 +1371,714 @@ export class PaymentTransactionService {
             throw new Error("Transaction ID is required");
         }
 
-        const transaction: any = await this.repo.findById(transactionId);
+        return await this.withLock(`tx:${transactionId}`, async () => {
+            const transaction: any = await this.repo.findById(transactionId);
 
-        if (!transaction) {
+            if (!transaction) {
+                throw new Error("Transaction not found");
+            }
+
+            // ----- DEV-ONLY demo: confirm without Razorpay signature -----
+            if ((transaction.metadata as any)?.demo === true) {
+                if (process.env.ALLOW_DEMO_PAYMENT !== "true") {
+                    throw new Error("Demo payment is not enabled");
+                }
+
+                const demoPaymentId =
+                    razorpay_payment_id || `DEMO-PAY-${Date.now()}`;
+
+                return await this.finalizeOrderPayment(
+                    transaction,
+                    demoPaymentId
+                );
+            }
+
+            if (
+                !razorpay_order_id ||
+                !razorpay_payment_id ||
+                !razorpay_signature
+            ) {
+                throw new Error("Missing payment verification fields");
+            }
+
+            if (transaction.externalOrderId !== razorpay_order_id) {
+                await this.repo.markFailed(transactionId, {
+                    razorpayOrderId: razorpay_order_id,
+                    razorpayPaymentId: razorpay_payment_id,
+                    paymentFailureReason: "Razorpay order ID mismatch",
+                });
+                throw new Error("Razorpay order ID mismatch");
+            }
+
+            const { orderId } = transaction.metadata || {};
+
+            if (!orderId) {
+                throw new Error("Missing transaction metadata");
+            }
+
+            const order: any = await this.repo.findOrderById(orderId);
+
+            if (!order) {
+                throw new Error("Order not found");
+            }
+
+            // Only return early when BOTH documents are already consistent.
+            if (
+                transaction.status === "success" &&
+                order.paymentStatus === "success"
+            ) {
+                return {
+                    success: true,
+                    message: "Order already verified",
+                    alreadyProcessed: true,
+                    orderId: order._id,
+                    paymentTransaction: transaction._id,
+                    razorpayPaymentId:
+                        transaction.externalPaymentId || razorpay_payment_id,
+                };
+            }
+
+            const provider: any = await ProviderConnectionModel.findById(
+                transaction.providerConnection
+            );
+
+            if (!provider || provider.isDeleted || !provider.isActive) {
+                throw new Error("Payment provider not available");
+            }
+
+            const keyIdEncrypted = provider.credentials.get("keyId");
+            const keySecretEncrypted = provider.credentials.get("keySecret");
+
+            if (!keyIdEncrypted || !keySecretEncrypted) {
+                throw new Error("Razorpay credentials are missing");
+            }
+
+            const keyId = provider.decryptValue(keyIdEncrypted);
+            const keySecret = provider.decryptValue(keySecretEncrypted);
+
+            const signatureBody = `${razorpay_order_id}|${razorpay_payment_id}`;
+            const expectedSignature = crypto
+                .createHmac("sha256", keySecret)
+                .update(signatureBody)
+                .digest("hex");
+
+            const expectedBuffer = Buffer.from(expectedSignature, "utf8");
+            const receivedBuffer = Buffer.from(String(razorpay_signature), "utf8");
+
+            const signatureValid =
+                expectedBuffer.length === receivedBuffer.length &&
+                crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
+
+            if (!signatureValid) {
+                await this.repo.markFailed(transactionId, {
+                    razorpayOrderId: razorpay_order_id,
+                    razorpayPaymentId: razorpay_payment_id,
+                    paymentFailureReason: "Invalid Razorpay payment signature",
+                });
+                throw new Error("Invalid Razorpay payment signature");
+            }
+
+            // Confirm the payment directly with Razorpay instead of trusting only
+            // the mobile success callback.
+            const razorpay = this.createRazorpayClient(keyId, keySecret);
+
+            let razorpayPayment: any;
+
+            try {
+                razorpayPayment = await razorpay.payments.fetch(
+                    razorpay_payment_id
+                );
+            } catch (error: any) {
+                console.error(
+                    "Razorpay payment fetch failed:",
+                    error?.error || error?.message || error
+                );
+                throw new Error(
+                    "Payment was received but confirmation is temporarily unavailable. Please retry verification."
+                );
+            }
+
+            if (razorpayPayment?.order_id !== razorpay_order_id) {
+                await this.repo.markFailed(transactionId, {
+                    razorpayOrderId: razorpay_order_id,
+                    razorpayPaymentId: razorpay_payment_id,
+                    paymentFailureReason: "Payment does not belong to this Razorpay order",
+                });
+                throw new Error("Payment does not belong to this Razorpay order");
+            }
+
+            const expectedAmountInPaise = Math.round(
+                Number(transaction.amount || 0) * 100
+            );
+            const razorpayAmountInPaise = Number(razorpayPayment?.amount || 0);
+
+            if (
+                expectedAmountInPaise <= 0 ||
+                razorpayAmountInPaise !== expectedAmountInPaise
+            ) {
+                await this.repo.markFailed(transactionId, {
+                    razorpayOrderId: razorpay_order_id,
+                    razorpayPaymentId: razorpay_payment_id,
+                    paymentFailureReason: "Payment amount mismatch",
+                });
+                throw new Error("Payment amount mismatch");
+            }
+
+            const expectedCurrency = String(
+                transaction.currency || "INR"
+            ).toUpperCase();
+            const razorpayCurrency = String(
+                razorpayPayment?.currency || ""
+            ).toUpperCase();
+
+            if (razorpayCurrency !== expectedCurrency) {
+                await this.repo.markFailed(transactionId, {
+                    razorpayOrderId: razorpay_order_id,
+                    razorpayPaymentId: razorpay_payment_id,
+                    paymentFailureReason: "Payment currency mismatch",
+                });
+                throw new Error("Payment currency mismatch");
+            }
+
+            // Some accounts return an authorized payment before capture. Try to
+            // capture it; if auto-capture wins the race, fetch the latest state.
+            if (razorpayPayment.status === "authorized") {
+                try {
+                    razorpayPayment = await razorpay.payments.capture(
+                        razorpay_payment_id,
+                        expectedAmountInPaise,
+                        expectedCurrency
+                    );
+                } catch {
+                    razorpayPayment = await razorpay.payments.fetch(
+                        razorpay_payment_id
+                    );
+                }
+            }
+
+            if (razorpayPayment?.status !== "captured") {
+                throw new Error(
+                    `Payment is not captured yet. Current Razorpay status: ${razorpayPayment?.status || "unknown"}`
+                );
+            }
+
+            return await this.finalizeOrderPayment(transaction, razorpay_payment_id, {
+                razorpayPaymentId: razorpay_payment_id,
+                razorpayOrderId: razorpay_order_id,
+                razorpayPaymentStatus: razorpayPayment.status,
+                razorpayPaymentMethod: razorpayPayment.method,
+                paymentCapturedAt: razorpayPayment.created_at
+                    ? new Date(razorpayPayment.created_at * 1000)
+                    : new Date(),
+            });
+        });
+    }
+
+    private async withRazorpayTimeout<T>(
+        promise: Promise<T>,
+        timeoutMs = 8000,
+        operation = "Razorpay API request"
+    ): Promise<T> {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+            return await Promise.race([
+                promise,
+                new Promise<T>((_, reject) => {
+                    timer = setTimeout(() => {
+                        reject(new Error(`${operation} timed out after ${timeoutMs}ms`));
+                    }, timeoutMs);
+                }),
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    /**
+     * Actively queries Razorpay APIs (`orders.fetchPayments`) to confirm an order payment
+     * when mobile checkout is interrupted (e.g., user pressed Android back button during
+     * the 5-second countdown, network dropped, or `/verifyorder` callback was never sent).
+     */
+    async confirmOrderPaymentFromRazorpay(params: {
+        transactionId?: string;
+        orderId?: string;
+        userId?: string;
+    }) {
+        const { transactionId, orderId, userId } = params;
+
+        if (!transactionId && !orderId) {
+            throw new Error("Either transactionId or orderId is required");
+        }
+
+        let targetTransaction: any = transactionId
+            ? await this.repo.findById(transactionId)
+            : null;
+
+        if (transactionId && !targetTransaction) {
             throw new Error("Transaction not found");
         }
 
-        // ----- DEV-ONLY demo: confirm without Razorpay signature -----
-        if ((transaction.metadata as any)?.demo === true) {
-            if (process.env.ALLOW_DEMO_PAYMENT !== "true") {
-                throw new Error("Demo payment is not enabled");
-            }
+        const resolvedOrderId =
+            orderId || targetTransaction?.metadata?.orderId?.toString();
 
-            const demoPaymentId =
-                razorpay_payment_id || `DEMO-PAY-${Date.now()}`;
-
-            return await this.finalizeOrderPayment(
-                transaction,
-                demoPaymentId
-            );
+        if (!resolvedOrderId) {
+            throw new Error("Order ID could not be resolved for transaction");
         }
 
-        if (
-            !razorpay_order_id ||
-            !razorpay_payment_id ||
-            !razorpay_signature
-        ) {
-            throw new Error("Missing payment verification fields");
-        }
-
-        if (transaction.externalOrderId !== razorpay_order_id) {
-            await this.repo.markFailed(transactionId);
-            throw new Error("Razorpay order ID mismatch");
-        }
-
-        const { orderId } = transaction.metadata || {};
-
-        if (!orderId) {
-            throw new Error("Missing transaction metadata");
-        }
-
-        const order: any = await this.repo.findOrderById(orderId);
-
+        const order: any = await this.repo.findOrderById(resolvedOrderId);
         if (!order) {
             throw new Error("Order not found");
         }
 
-        // Only return early when BOTH documents are already consistent.
-        if (
-            transaction.status === "success" &&
-            order.paymentStatus === "success"
-        ) {
+        if (userId && order.user?.toString() !== userId.toString()) {
+            throw new Error("Not authorized to confirm payment for this order");
+        }
+
+        // Gather candidate transactions (explicit transaction or all transactions for orderId)
+        const candidateTransactions: any[] = targetTransaction
+            ? [targetTransaction]
+            : await this.repo.findByOrderId(resolvedOrderId);
+
+        if (!candidateTransactions || candidateTransactions.length === 0) {
             return {
                 success: true,
-                message: "Order already verified",
-                alreadyProcessed: true,
+                confirmed: order.paymentStatus === "success",
+                alreadyPaid: order.paymentStatus === "success",
                 orderId: order._id,
-                paymentTransaction: transaction._id,
-                razorpayPaymentId:
-                    transaction.externalPaymentId || razorpay_payment_id,
+                transactionId: null,
+                razorpayOrderId: order.razorpayOrderId || null,
+                razorpayPaymentId: order.razorpayPaymentId || null,
+                paymentStatus: order.paymentStatus,
+                orderStatus: order.status,
+                canRetry:
+                    order.paymentStatus !== "success" && order.status !== "cancelled",
+                message: "No payment transaction found for this order",
             };
         }
 
-        const provider: any = await ProviderConnectionModel.findById(
-            transaction.providerConnection
-        );
+        const primaryTx =
+            candidateTransactions.find((t) => t.status === "success") ||
+            candidateTransactions[0];
 
-        if (!provider || provider.isDeleted || !provider.isActive) {
-            throw new Error("Payment provider not available");
+        // If order & transaction are already consistent and paid, return immediately
+        if (order.paymentStatus === "success" && primaryTx.status === "success") {
+            return {
+                success: true,
+                confirmed: true,
+                alreadyPaid: true,
+                alreadyProcessed: true,
+                source: "database",
+                orderId: order._id,
+                transactionId: primaryTx._id,
+                razorpayOrderId:
+                    primaryTx.externalOrderId || order.razorpayOrderId || null,
+                razorpayPaymentId:
+                    primaryTx.externalPaymentId ||
+                    primaryTx.razorpayPaymentId ||
+                    order.razorpayPaymentId ||
+                    null,
+                paymentStatus: "success",
+                orderStatus: order.status,
+                canRetry: false,
+                message: "Order payment already confirmed",
+            };
         }
 
-        const keyIdEncrypted = provider.credentials.get("keyId");
-        const keySecretEncrypted = provider.credentials.get("keySecret");
-
-        if (!keyIdEncrypted || !keySecretEncrypted) {
-            throw new Error("Razorpay credentials are missing");
-        }
-
-        const keyId = provider.decryptValue(keyIdEncrypted);
-        const keySecret = provider.decryptValue(keySecretEncrypted);
-
-        const signatureBody = `${razorpay_order_id}|${razorpay_payment_id}`;
-        const expectedSignature = crypto
-            .createHmac("sha256", keySecret)
-            .update(signatureBody)
-            .digest("hex");
-
-        const expectedBuffer = Buffer.from(expectedSignature, "utf8");
-        const receivedBuffer = Buffer.from(String(razorpay_signature), "utf8");
-
-        const signatureValid =
-            expectedBuffer.length === receivedBuffer.length &&
-            crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
-
-        if (!signatureValid) {
-            await this.repo.markFailed(transactionId);
-            throw new Error("Invalid Razorpay payment signature");
-        }
-
-        // Confirm the payment directly with Razorpay instead of trusting only
-        // the mobile success callback.
-        const razorpay = new Razorpay({
-            key_id: keyId,
-            key_secret: keySecret,
-        });
-
-        let razorpayPayment: any;
-
-        try {
-            razorpayPayment = await razorpay.payments.fetch(
-                razorpay_payment_id
+        // Synchronize if any transaction succeeded locally before order was updated
+        if (primaryTx.status === "success" && order.paymentStatus !== "success") {
+            const finalized = await this.withLock(
+                `tx:${primaryTx._id.toString()}`,
+                async () =>
+                    await this.finalizeOrderPayment(
+                        primaryTx,
+                        primaryTx.externalPaymentId ||
+                            primaryTx.razorpayPaymentId ||
+                            `CONFIRMED-${primaryTx._id}`
+                    )
             );
-        } catch (error: any) {
-            console.error(
-                "Razorpay payment fetch failed:",
-                error?.error || error
-            );
-            throw new Error(
-                "Payment was received but confirmation is temporarily unavailable. Please retry verification."
-            );
+            return {
+                success: true,
+                confirmed: true,
+                alreadyPaid: true,
+                alreadyProcessed: finalized.alreadyProcessed,
+                source: "database",
+                orderId: order._id,
+                transactionId: primaryTx._id,
+                razorpayOrderId: primaryTx.externalOrderId || null,
+                razorpayPaymentId: finalized.razorpayPaymentId || null,
+                paymentStatus: "success",
+                orderStatus: "placed",
+                canRetry: false,
+                message: "Order payment confirmed and synchronized",
+            };
         }
 
-        if (razorpayPayment?.order_id !== razorpay_order_id) {
-            await this.repo.markFailed(transactionId);
-            throw new Error("Payment does not belong to this Razorpay order");
-        }
+        // Check non-demo pending/authorized/failed transactions against Razorpay API
+        for (const tx of candidateTransactions) {
+            if ((tx.metadata as any)?.demo === true || !tx.externalOrderId) {
+                continue;
+            }
 
-        const expectedAmountInPaise = Math.round(
-            Number(transaction.amount || 0) * 100
-        );
-        const razorpayAmountInPaise = Number(razorpayPayment?.amount || 0);
+            const result = await this.withLock(`tx:${tx._id.toString()}`, async () => {
+                const latestTx: any =
+                    (await this.repo.findById(tx._id.toString())) || tx;
+                const latestOrder: any =
+                    (await this.repo.findOrderById(resolvedOrderId)) || order;
 
-        if (
-            expectedAmountInPaise <= 0 ||
-            razorpayAmountInPaise !== expectedAmountInPaise
-        ) {
-            await this.repo.markFailed(transactionId);
-            throw new Error("Payment amount mismatch");
-        }
+                if (
+                    latestTx.status === "success" &&
+                    latestOrder.paymentStatus === "success"
+                ) {
+                    return {
+                        success: true,
+                        confirmed: true,
+                        alreadyPaid: true,
+                        alreadyProcessed: true,
+                        source: "database",
+                        orderId: latestOrder._id,
+                        transactionId: latestTx._id,
+                        razorpayOrderId: latestTx.externalOrderId || null,
+                        razorpayPaymentId:
+                            latestTx.externalPaymentId ||
+                            latestTx.razorpayPaymentId ||
+                            null,
+                        paymentStatus: "success",
+                        orderStatus: latestOrder.status,
+                        canRetry: false,
+                        message: "Order payment already confirmed",
+                    };
+                }
 
-        const expectedCurrency = String(
-            transaction.currency || "INR"
-        ).toUpperCase();
-        const razorpayCurrency = String(
-            razorpayPayment?.currency || ""
-        ).toUpperCase();
+                const provider: any = latestTx.providerConnection
+                    ? await ProviderConnectionModel.findById(
+                          latestTx.providerConnection
+                      )
+                    : await ProviderConnectionModel.findOne({
+                          provider: "razorpay",
+                          isActive: true,
+                          isDeleted: false,
+                      });
 
-        if (razorpayCurrency !== expectedCurrency) {
-            await this.repo.markFailed(transactionId);
-            throw new Error("Payment currency mismatch");
-        }
+                if (!provider || provider.isDeleted || !provider.isActive) {
+                    throw new Error("Payment provider not available");
+                }
 
-        // Some accounts return an authorized payment before capture. Try to
-        // capture it; if auto-capture wins the race, fetch the latest state.
-        if (razorpayPayment.status === "authorized") {
-            try {
-                razorpayPayment = await razorpay.payments.capture(
-                    razorpay_payment_id,
-                    expectedAmountInPaise,
-                    expectedCurrency
+                const keyIdEncrypted = provider.credentials.get("keyId");
+                const keySecretEncrypted = provider.credentials.get("keySecret");
+                if (!keyIdEncrypted || !keySecretEncrypted) {
+                    throw new Error("Razorpay credentials are missing");
+                }
+
+                const keyId = provider.decryptValue(keyIdEncrypted);
+                const keySecret = provider.decryptValue(keySecretEncrypted);
+                const razorpay = this.createRazorpayClient(keyId, keySecret);
+
+                let paymentsResponse: any;
+                try {
+                    paymentsResponse = await this.withRazorpayTimeout(
+                        razorpay.orders.fetchPayments(latestTx.externalOrderId),
+                        8000,
+                        "Razorpay order payments fetch"
+                    );
+                } catch (err: any) {
+                    return {
+                        success: false,
+                        confirmed: false,
+                        uncertain: true,
+                        alreadyPaid: false,
+                        orderId: latestOrder._id,
+                        transactionId: latestTx._id,
+                        razorpayOrderId: latestTx.externalOrderId,
+                        razorpayPaymentId: latestTx.externalPaymentId || null,
+                        paymentStatus: latestTx.status,
+                        orderStatus: latestOrder.status,
+                        canRetry: false,
+                        message:
+                            "Unable to reach Razorpay right now. Please check payment status shortly.",
+                    };
+                }
+
+                const payments: any[] = Array.isArray(paymentsResponse?.items)
+                    ? paymentsResponse.items
+                    : [];
+
+                const expectedAmountInPaise = Math.round(
+                    Number(latestTx.amount || 0) * 100
                 );
-            } catch (error: any) {
-                razorpayPayment = await razorpay.payments.fetch(
-                    razorpay_payment_id
+                const expectedCurrency = String(
+                    latestTx.currency || "INR"
+                ).toUpperCase();
+
+                let capturedPayment = payments.find(
+                    (p) => p?.status === "captured"
                 );
+
+                // Auto-capture if payment was left in "authorized" state
+                if (!capturedPayment) {
+                    const authorizedPayment = payments.find(
+                        (p) => p?.status === "authorized"
+                    );
+                    if (authorizedPayment) {
+                        const amountMatches =
+                            Number(authorizedPayment.amount) ===
+                            expectedAmountInPaise;
+                        const currencyMatches =
+                            String(
+                                authorizedPayment.currency || ""
+                            ).toUpperCase() === expectedCurrency;
+
+                        if (amountMatches && currencyMatches) {
+                            try {
+                                const cap = await this.withRazorpayTimeout<any>(
+                                    razorpay.payments.capture(
+                                        authorizedPayment.id,
+                                        expectedAmountInPaise,
+                                        expectedCurrency
+                                    ),
+                                    8000,
+                                    "Razorpay payment capture"
+                                );
+                                if (cap?.status === "captured") {
+                                    capturedPayment = cap;
+                                }
+                            } catch {
+                                try {
+                                    const refetched =
+                                        await this.withRazorpayTimeout<any>(
+                                            razorpay.payments.fetch(
+                                                authorizedPayment.id
+                                            ),
+                                            8000,
+                                            "Razorpay payment re-fetch"
+                                        );
+                                    if (refetched?.status === "captured") {
+                                        capturedPayment = refetched;
+                                    }
+                                } catch {
+                                    // Keep authorized below
+                                }
+                            }
+
+                            if (!capturedPayment) {
+                                await this.repo.markAuthorized(
+                                    latestTx._id.toString(),
+                                    authorizedPayment.id,
+                                    {
+                                        razorpayOrderId:
+                                            latestTx.externalOrderId,
+                                        ...(authorizedPayment.method
+                                            ? {
+                                                  razorpayPaymentMethod: String(
+                                                      authorizedPayment.method
+                                                  ),
+                                              }
+                                            : {}),
+                                    }
+                                );
+                                return {
+                                    success: true,
+                                    confirmed: false,
+                                    alreadyPaid: false,
+                                    source: "razorpay_api",
+                                    orderId: latestOrder._id,
+                                    transactionId: latestTx._id,
+                                    razorpayOrderId: latestTx.externalOrderId,
+                                    razorpayPaymentId: authorizedPayment.id,
+                                    paymentStatus: "authorized",
+                                    orderStatus: latestOrder.status,
+                                    canRetry: false,
+                                    message:
+                                        "Payment is authorized on Razorpay and awaiting capture confirmation",
+                                };
+                            }
+                        }
+                    }
+                }
+
+                if (capturedPayment) {
+                    const amountMatches =
+                        Number(capturedPayment.amount) ===
+                        expectedAmountInPaise;
+                    const currencyMatches =
+                        String(capturedPayment.currency || "").toUpperCase() ===
+                        expectedCurrency;
+
+                    if (!amountMatches || !currencyMatches) {
+                        await this.repo.markFailed(latestTx._id.toString(), {
+                            razorpayOrderId: latestTx.externalOrderId,
+                            razorpayPaymentId: capturedPayment.id,
+                            paymentFailureReason:
+                                "Confirmed payment amount or currency mismatch",
+                        });
+                        throw new Error(
+                            "Razorpay payment amount or currency mismatch"
+                        );
+                    }
+
+                    const finalized = await this.finalizeOrderPayment(
+                        latestTx,
+                        capturedPayment.id,
+                        {
+                            razorpayPaymentId: capturedPayment.id,
+                            razorpayOrderId: latestTx.externalOrderId,
+                            razorpayPaymentStatus: "captured",
+                            ...(capturedPayment.method
+                                ? {
+                                      razorpayPaymentMethod: String(
+                                          capturedPayment.method
+                                      ),
+                                  }
+                                : {}),
+                            paymentCapturedAt: capturedPayment.created_at
+                                ? new Date(
+                                      Number(capturedPayment.created_at) * 1000
+                                  )
+                                : new Date(),
+                        }
+                    );
+
+                    return {
+                        success: true,
+                        confirmed: true,
+                        alreadyPaid: true,
+                        alreadyProcessed: finalized.alreadyProcessed,
+                        source: "razorpay_api",
+                        orderId: latestOrder._id,
+                        transactionId: latestTx._id,
+                        razorpayOrderId: latestTx.externalOrderId,
+                        razorpayPaymentId: capturedPayment.id,
+                        paymentStatus: "success",
+                        orderStatus: "placed",
+                        canRetry: false,
+                        message:
+                            "Payment confirmed from Razorpay and order placed",
+                    };
+                }
+
+                // Only mark failed if Razorpay explicitly recorded failed payment(s) and none captured/authorized
+                if (
+                    payments.length > 0 &&
+                    payments.every((p) => p?.status === "failed")
+                ) {
+                    const lastFail = payments[payments.length - 1];
+                    const failureReason =
+                        lastFail?.error_reason ||
+                        lastFail?.error_description ||
+                        lastFail?.error_code ||
+                        "Payment failed on Razorpay";
+
+                    await this.repo.markFailed(latestTx._id.toString(), {
+                        ...(lastFail?.id
+                            ? { razorpayPaymentId: lastFail.id }
+                            : {}),
+                        razorpayOrderId: latestTx.externalOrderId,
+                        razorpayPaymentStatus: "failed",
+                        ...(lastFail?.error_code
+                            ? { failureCode: String(lastFail.error_code) }
+                            : {}),
+                        ...(lastFail?.error_description
+                            ? {
+                                  failureDescription: String(
+                                      lastFail.error_description
+                                  ),
+                              }
+                            : {}),
+                        paymentFailureReason: String(failureReason),
+                    });
+
+                    const hasSucceeded =
+                        await this.repo.hasSuccessfulTransactionForOrder(
+                            resolvedOrderId
+                        );
+                    if (!hasSucceeded) {
+                        await this.repo.recordOrderPaymentFailure(
+                            resolvedOrderId,
+                            String(failureReason)
+                        );
+                    }
+
+                    return {
+                        success: true,
+                        confirmed: false,
+                        alreadyPaid: false,
+                        source: "razorpay_api",
+                        orderId: latestOrder._id,
+                        transactionId: latestTx._id,
+                        razorpayOrderId: latestTx.externalOrderId,
+                        razorpayPaymentId: lastFail?.id || null,
+                        paymentStatus: "failed",
+                        orderStatus: latestOrder.status,
+                        failureReason: String(failureReason),
+                        canRetry: latestOrder.status !== "cancelled",
+                        message: "Payment failed on Razorpay",
+                    };
+                }
+
+                return null;
+            });
+
+            if (result) {
+                return result;
             }
         }
 
-        if (razorpayPayment?.status !== "captured") {
-            throw new Error(
-                `Payment is not captured yet. Current Razorpay status: ${razorpayPayment?.status || "unknown"}`
-            );
-        }
-
-        return await this.finalizeOrderPayment(
-            transaction,
-            razorpay_payment_id
-        );
+        // No captured/authorized/failed payments found on Razorpay yet (e.g. user pressed back before paying)
+        return {
+            success: true,
+            confirmed: false,
+            alreadyPaid: false,
+            source: "razorpay_api",
+            orderId: order._id,
+            transactionId: primaryTx._id,
+            razorpayOrderId: primaryTx.externalOrderId || null,
+            razorpayPaymentId: primaryTx.externalPaymentId || null,
+            paymentStatus: primaryTx.status,
+            orderStatus: order.status,
+            canRetry:
+                order.paymentStatus !== "success" && order.status !== "cancelled",
+            message: "No completed payment found on Razorpay yet",
+        };
     }
 
-    async handleRazorpayWebhook(
-        payload: any,
-        rawBody: Buffer,
-        signature: string
+    private extractWebhookEntities(payload: any) {
+        const eventType = String(payload?.event || "");
+        const paymentEntity = payload?.payload?.payment?.entity || null;
+        const orderEntity = payload?.payload?.order?.entity || null;
+        const razorpayOrderId: string | undefined =
+            paymentEntity?.order_id || orderEntity?.id || undefined;
+        const paymentId: string | undefined = paymentEntity?.id || undefined;
+
+        return {
+            eventType,
+            paymentEntity,
+            orderEntity,
+            razorpayOrderId,
+            paymentId,
+        };
+    }
+
+    private async handleCapturedOrPaidWebhook(
+        transaction: any,
+        eventType: string,
+        eventId: string,
+        paymentEntity: any,
+        orderEntity: any
     ) {
-        const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+        const razorpayOrderId = paymentEntity?.order_id || orderEntity?.id;
+        const paymentId = paymentEntity?.id || transaction.externalPaymentId || `RZP-ORD-${razorpayOrderId}`;
 
-        if (!webhookSecret) {
-            throw new Error("RAZORPAY_WEBHOOK_SECRET is not configured");
-        }
-
-        if (!rawBody || !Buffer.isBuffer(rawBody) || !signature) {
-            throw new Error("Invalid Razorpay webhook request");
-        }
-
-        const expectedSignature = crypto
-            .createHmac("sha256", webhookSecret)
-            .update(rawBody)
-            .digest("hex");
-
-        const expectedBuffer = Buffer.from(expectedSignature, "utf8");
-        const receivedBuffer = Buffer.from(String(signature), "utf8");
-
-        const signatureValid =
-            expectedBuffer.length === receivedBuffer.length &&
-            crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
-
-        if (!signatureValid) {
-            throw new Error("Invalid Razorpay webhook signature");
-        }
-
-        const event = String(payload?.event || "");
-        const payment = payload?.payload?.payment?.entity;
-
-        // We intentionally acknowledge unrelated events so Razorpay does not
-        // repeatedly retry them.
-        if (!payment?.order_id) {
-            return {
-                success: true,
-                ignored: true,
-                message: `Webhook event ${event || "unknown"} ignored`,
-            };
-        }
-
-        const transaction: any = await this.repo.findByExternalOrderId(
-            payment.order_id
-        );
-
-        if (!transaction) {
-            return {
-                success: true,
-                ignored: true,
-                message: "No local transaction found for Razorpay order",
-            };
-        }
-
-        // This webhook finalizer is intentionally scoped to normal customer
-        // orders. Booking/preorder/buy-for-me/subscription flows keep their
-        // existing verification logic and are acknowledged here without change.
-        if (!(transaction.metadata as any)?.orderId) {
-            return {
-                success: true,
-                ignored: true,
-                message: "Webhook transaction is not a customer order",
-            };
-        }
-
-        if (event === "payment.failed") {
-            await this.repo.markFailed(transaction._id.toString());
-
-            return {
-                success: true,
-                message: "Failed Razorpay payment recorded",
-            };
-        }
-
-        if (event !== "payment.captured" && event !== "order.paid") {
-            return {
-                success: true,
-                ignored: true,
-                message: `Webhook event ${event} ignored`,
-            };
-        }
-
-        if (payment.order_id !== transaction.externalOrderId) {
+        if (razorpayOrderId !== transaction.externalOrderId) {
             throw new Error("Webhook Razorpay order ID mismatch");
         }
 
         const expectedAmountInPaise = Math.round(
             Number(transaction.amount || 0) * 100
         );
+        const receivedAmountInPaise = Number(
+            paymentEntity?.amount ?? orderEntity?.amount_paid ?? orderEntity?.amount ?? 0
+        );
 
-        if (Number(payment.amount || 0) !== expectedAmountInPaise) {
+        if (expectedAmountInPaise <= 0 || receivedAmountInPaise !== expectedAmountInPaise) {
             throw new Error("Webhook payment amount mismatch");
         }
 
@@ -1515,24 +2086,57 @@ export class PaymentTransactionService {
             transaction.currency || "INR"
         ).toUpperCase();
         const receivedCurrency = String(
-            payment.currency || ""
+            paymentEntity?.currency ?? orderEntity?.currency ?? ""
         ).toUpperCase();
 
         if (receivedCurrency !== expectedCurrency) {
             throw new Error("Webhook payment currency mismatch");
         }
 
-        if (payment.status !== "captured") {
+        const isCaptured =
+            eventType === "order.paid"
+                ? paymentEntity?.status === "captured" || orderEntity?.status === "paid"
+                : paymentEntity?.status === "captured";
+
+        if (!isCaptured) {
             return {
                 success: true,
                 ignored: true,
-                message: `Payment status is ${payment.status || "unknown"}`,
+                message: `Payment status is ${paymentEntity?.status || orderEntity?.status || "unknown"}`,
             };
         }
 
+        const captureMeta: PaymentCaptureMetadata = {
+            razorpayPaymentId: paymentId,
+            razorpayOrderId,
+            razorpayPaymentStatus: "captured",
+            ...(paymentEntity?.method
+                ? { razorpayPaymentMethod: String(paymentEntity.method) }
+                : {}),
+            paymentCapturedAt: paymentEntity?.created_at
+                ? new Date(Number(paymentEntity.created_at) * 1000)
+                : new Date(),
+            webhookEventId: eventId,
+        };
+
+        console.info(
+            JSON.stringify({
+                event: "razorpay.webhook.payment_captured",
+                eventId,
+                eventType,
+                transactionId: transaction._id.toString(),
+                razorpayOrderId,
+                paymentId,
+            })
+        );
+
         if (transaction.metadata?.type === "manual_delivery") {
             const { manualDeliveryId } = transaction.metadata || {};
-            await this.repo.markSuccess(transaction._id.toString(), payment.id);
+            await this.repo.markSuccess(
+                transaction._id.toString(),
+                paymentId,
+                captureMeta
+            );
             const updatedDelivery: any = await this.repo.markManualDeliveryPaid(
                 manualDeliveryId,
                 transaction._id.toString(),
@@ -1549,10 +2153,393 @@ export class PaymentTransactionService {
             };
         }
 
-        return await this.finalizeOrderPayment(
-            transaction,
-            payment.id
+        return await this.finalizeOrderPayment(transaction, paymentId, captureMeta);
+    }
+
+    private async handleAuthorizedWebhook(
+        transaction: any,
+        eventId: string,
+        paymentEntity: any,
+        razorpayOrderId: string
+    ) {
+        if (transaction.status === "success") {
+            return {
+                success: true,
+                alreadyProcessed: true,
+                message: "Payment already captured; authorization event ignored",
+            };
+        }
+
+        await this.repo.markAuthorized(
+            transaction._id.toString(),
+            paymentEntity?.id,
+            {
+                razorpayOrderId,
+                ...(paymentEntity?.method
+                    ? { razorpayPaymentMethod: String(paymentEntity.method) }
+                    : {}),
+                webhookEventId: eventId,
+            }
         );
+
+        return {
+            success: true,
+            message: "Razorpay payment authorization recorded",
+            status: "authorized",
+        };
+    }
+
+    private async handleFailedWebhook(
+        transaction: any,
+        eventId: string,
+        paymentEntity: any,
+        razorpayOrderId: string
+    ) {
+        if (transaction.status === "success") {
+            return {
+                success: true,
+                alreadyProcessed: true,
+                message: "Payment already captured; failure event ignored",
+            };
+        }
+
+        const failureCode = paymentEntity?.error_code
+            ? String(paymentEntity.error_code)
+            : undefined;
+        const failureDescription = paymentEntity?.error_description
+            ? String(paymentEntity.error_description)
+            : undefined;
+        const failureReason =
+            paymentEntity?.error_reason ||
+            failureDescription ||
+            failureCode ||
+            "Payment failed on Razorpay";
+
+        await this.repo.markFailed(transaction._id.toString(), {
+            ...(paymentEntity?.id ? { razorpayPaymentId: paymentEntity.id } : {}),
+            razorpayOrderId,
+            razorpayPaymentStatus: "failed",
+            ...(paymentEntity?.method
+                ? { razorpayPaymentMethod: String(paymentEntity.method) }
+                : {}),
+            ...(failureCode ? { failureCode } : {}),
+            ...(failureDescription ? { failureDescription } : {}),
+            paymentFailureReason: String(failureReason),
+            webhookEventId: eventId,
+        });
+
+        const orderId = transaction.metadata?.orderId?.toString();
+        if (orderId) {
+            const hasSucceeded = await this.repo.hasSuccessfulTransactionForOrder(orderId);
+            if (!hasSucceeded) {
+                await this.repo.recordOrderPaymentFailure(
+                    orderId,
+                    String(failureReason),
+                    eventId
+                );
+            }
+        }
+
+        console.info(
+            JSON.stringify({
+                event: "razorpay.webhook.payment_failed",
+                eventId,
+                transactionId: transaction._id.toString(),
+                razorpayOrderId,
+                paymentId: paymentEntity?.id || null,
+                failureCode: failureCode || null,
+            })
+        );
+
+        return {
+            success: true,
+            message: "Failed Razorpay payment recorded",
+        };
+    }
+
+    async handleRazorpayWebhook(
+        payload: any,
+        rawBody: Buffer,
+        signature: string,
+        eventIdHeader?: string | null
+    ) {
+        const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+
+        if (!webhookSecret) {
+            throw new Error("RAZORPAY_WEBHOOK_SECRET is not configured");
+        }
+
+        if (!rawBody || !Buffer.isBuffer(rawBody) || !signature) {
+            throw new Error("Invalid Razorpay webhook request");
+        }
+
+        const {
+            eventType,
+            paymentEntity,
+            orderEntity,
+            razorpayOrderId,
+            paymentId,
+        } = this.extractWebhookEntities(payload);
+
+        const resolvedEventId =
+            (eventIdHeader && eventIdHeader.trim()) ||
+            (payload?.id && String(payload.id).trim()) ||
+            `rzp_${eventType || "unknown"}_${razorpayOrderId || "no_order"}_${paymentId || "no_pay"}_${payload?.created_at || "0"}`;
+
+        console.info(
+            JSON.stringify({
+                event: "razorpay.webhook.received",
+                eventId: resolvedEventId,
+                eventType,
+                razorpayOrderId: razorpayOrderId || null,
+                paymentId: paymentId || null,
+            })
+        );
+
+        const expectedSignature = crypto
+            .createHmac("sha256", webhookSecret)
+            .update(rawBody)
+            .digest("hex");
+
+        const expectedBuffer = Buffer.from(expectedSignature, "utf8");
+        const receivedBuffer = Buffer.from(String(signature), "utf8");
+
+        const signatureValid =
+            expectedBuffer.length === receivedBuffer.length &&
+            crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
+
+        if (!signatureValid) {
+            console.warn(
+                JSON.stringify({
+                    event: "razorpay.webhook.signature_failed",
+                    eventId: resolvedEventId,
+                    eventType,
+                })
+            );
+            throw new Error("Invalid Razorpay webhook signature");
+        }
+
+        console.info(
+            JSON.stringify({
+                event: "razorpay.webhook.signature_verified",
+                eventId: resolvedEventId,
+                eventType,
+            })
+        );
+
+        return await this.withLock(`webhook:${resolvedEventId}`, async () => {
+            const claim = await this.repo.claimWebhookEvent({
+                eventId: resolvedEventId,
+                eventType: eventType || "unknown",
+                ...(paymentId ? { paymentId } : {}),
+                ...(razorpayOrderId ? { razorpayOrderId } : {}),
+                payload,
+            });
+
+            if (claim.alreadyProcessed) {
+                console.info(
+                    JSON.stringify({
+                        event: "razorpay.webhook.duplicate_ignored",
+                        eventId: resolvedEventId,
+                        eventType,
+                    })
+                );
+                return {
+                    success: true,
+                    duplicate: true,
+                    eventId: resolvedEventId,
+                    message: `Webhook event ${resolvedEventId} already processed`,
+                };
+            }
+
+            if (claim.inProgress && !claim.claimed) {
+                return {
+                    success: true,
+                    duplicate: true,
+                    inProgress: true,
+                    eventId: resolvedEventId,
+                    message: `Webhook event ${resolvedEventId} is currently processing`,
+                };
+            }
+
+            try {
+                if (!SUPPORTED_WEBHOOK_EVENTS.has(eventType)) {
+                    await this.repo.finalizeWebhookEvent(resolvedEventId, "ignored");
+                    return {
+                        success: true,
+                        ignored: true,
+                        message: `Webhook event ${eventType || "unknown"} ignored`,
+                    };
+                }
+
+                if (!razorpayOrderId) {
+                    await this.repo.finalizeWebhookEvent(resolvedEventId, "ignored");
+                    return {
+                        success: true,
+                        ignored: true,
+                        message: `Webhook event ${eventType} missing Razorpay order_id`,
+                    };
+                }
+
+                const transaction: any = await this.repo.findByExternalOrderId(
+                    razorpayOrderId
+                );
+
+                if (!transaction) {
+                    console.warn(
+                        JSON.stringify({
+                            event: "razorpay.webhook.unknown_order",
+                            eventId: resolvedEventId,
+                            razorpayOrderId,
+                        })
+                    );
+                    await this.repo.finalizeWebhookEvent(resolvedEventId, "ignored");
+                    return {
+                        success: true,
+                        ignored: true,
+                        message: "No local transaction found for Razorpay order",
+                    };
+                }
+
+                const isOrderFlow = Boolean((transaction.metadata as any)?.orderId);
+                const isManualDeliveryFlow =
+                    (transaction.metadata as any)?.type === "manual_delivery" &&
+                    Boolean((transaction.metadata as any)?.manualDeliveryId);
+
+                if (!isOrderFlow && !isManualDeliveryFlow) {
+                    await this.repo.finalizeWebhookEvent(resolvedEventId, "ignored", {
+                        transactionId: transaction._id.toString(),
+                    });
+                    return {
+                        success: true,
+                        ignored: true,
+                        message: "Webhook transaction is not a supported order flow",
+                    };
+                }
+
+                const result = await this.withLock(
+                    `tx:${transaction._id.toString()}`,
+                    async () => {
+                        const latestTx: any =
+                            (await this.repo.findById(transaction._id.toString())) ||
+                            transaction;
+
+                        if (eventType === "payment.failed") {
+                            return await this.handleFailedWebhook(
+                                latestTx,
+                                resolvedEventId,
+                                paymentEntity,
+                                razorpayOrderId
+                            );
+                        }
+
+                        if (eventType === "payment.authorized") {
+                            return await this.handleAuthorizedWebhook(
+                                latestTx,
+                                resolvedEventId,
+                                paymentEntity,
+                                razorpayOrderId
+                            );
+                        }
+
+                        if (eventType === "payment.pending") {
+                            await this.repo.markPendingSync(latestTx._id.toString(), {
+                                ...(paymentId ? { razorpayPaymentId: paymentId } : {}),
+                                razorpayOrderId,
+                                razorpayPaymentStatus: paymentEntity?.status || "pending",
+                                ...(paymentEntity?.method
+                                    ? { razorpayPaymentMethod: String(paymentEntity.method) }
+                                    : {}),
+                                webhookEventId: resolvedEventId,
+                            });
+                            return {
+                                success: true,
+                                message: "Razorpay pending payment state synchronized",
+                            };
+                        }
+
+                        if (eventType === "payment.updated") {
+                            const updatedStatus = String(paymentEntity?.status || "");
+                            if (updatedStatus === "captured") {
+                                return await this.handleCapturedOrPaidWebhook(
+                                    latestTx,
+                                    eventType,
+                                    resolvedEventId,
+                                    paymentEntity,
+                                    orderEntity
+                                );
+                            }
+                            if (updatedStatus === "authorized") {
+                                return await this.handleAuthorizedWebhook(
+                                    latestTx,
+                                    resolvedEventId,
+                                    paymentEntity,
+                                    razorpayOrderId
+                                );
+                            }
+                            if (updatedStatus === "failed") {
+                                return await this.handleFailedWebhook(
+                                    latestTx,
+                                    resolvedEventId,
+                                    paymentEntity,
+                                    razorpayOrderId
+                                );
+                            }
+                            await this.repo.markPendingSync(latestTx._id.toString(), {
+                                ...(paymentId ? { razorpayPaymentId: paymentId } : {}),
+                                razorpayOrderId,
+                                ...(updatedStatus ? { razorpayPaymentStatus: updatedStatus } : {}),
+                                webhookEventId: resolvedEventId,
+                            });
+                            return {
+                                success: true,
+                                message: `Razorpay payment update (${updatedStatus || "unknown"}) synchronized`,
+                            };
+                        }
+
+                        // payment.captured or order.paid
+                        return await this.handleCapturedOrPaidWebhook(
+                            latestTx,
+                            eventType,
+                            resolvedEventId,
+                            paymentEntity,
+                            orderEntity
+                        );
+                    }
+                );
+
+                await this.repo.finalizeWebhookEvent(
+                    resolvedEventId,
+                    (result as any)?.ignored ? "ignored" : "processed",
+                    {
+                        transactionId: transaction._id.toString(),
+                        ...(transaction.metadata?.orderId
+                            ? { internalOrderId: transaction.metadata.orderId.toString() }
+                            : {}),
+                        ...(paymentId ? { paymentId } : {}),
+                        razorpayOrderId,
+                    }
+                );
+
+                return result;
+            } catch (error: any) {
+                console.error(
+                    JSON.stringify({
+                        event: "razorpay.webhook.error",
+                        eventId: resolvedEventId,
+                        eventType,
+                        razorpayOrderId: razorpayOrderId || null,
+                        error: error?.message || "Unknown webhook error",
+                    })
+                );
+                await this.repo.finalizeWebhookEvent(resolvedEventId, "failed", {
+                    ...(paymentId ? { paymentId } : {}),
+                    ...(razorpayOrderId ? { razorpayOrderId } : {}),
+                    errorMessage: error?.message || "Webhook processing failed",
+                });
+                throw error;
+            }
+        });
     }
 
     async getAll() {

@@ -457,4 +457,162 @@ export class ProductController {
                 .json(ResponseUtil.serverError(error.message));
         }
     };
+
+    activate = async (req: Request, res: Response) => {
+        try {
+            const id = this.getParam(req.params.id);
+            if (!id) {
+                return res
+                    .status(400)
+                    .json(ResponseUtil.badRequest("ID is required"));
+            }
+
+            const product = await this.service.toggleStatus(id, true);
+            return res
+                .status(200)
+                .json(ResponseUtil.success("Product activated successfully", product));
+        } catch (error: any) {
+            const status = error.message === "Product not found" ? 404 : 400;
+            return res
+                .status(status)
+                .json(
+                    status === 404
+                        ? ResponseUtil.notFound(error.message)
+                        : ResponseUtil.badRequest(error.message)
+                );
+        }
+    };
+
+    deactivate = async (req: Request, res: Response) => {
+        try {
+            const id = this.getParam(req.params.id);
+            if (!id) {
+                return res
+                    .status(400)
+                    .json(ResponseUtil.badRequest("ID is required"));
+            }
+
+            const product = await this.service.toggleStatus(id, false);
+            return res
+                .status(200)
+                .json(ResponseUtil.success("Product deactivated successfully", product));
+        } catch (error: any) {
+            const status = error.message === "Product not found" ? 404 : 400;
+            return res
+                .status(status)
+                .json(
+                    status === 404
+                        ? ResponseUtil.notFound(error.message)
+                        : ResponseUtil.badRequest(error.message)
+                );
+        }
+    };
+
+    adminGetAll = async (req: Request, res: Response) => {
+        try {
+            const result = await this.service.getAdminProducts(req.query);
+            return res.status(200).json(
+                ResponseUtil.paginated(
+                    "Admin products fetched successfully",
+                    result.items,
+                    result.page,
+                    result.limit,
+                    result.total
+                )
+            );
+        } catch (error: any) {
+            return res
+                .status(400)
+                .json(ResponseUtil.badRequest(error.message));
+        }
+    };
+
+    adminGetById = async (req: Request, res: Response) => {
+        try {
+            const id = this.getParam(req.params.id);
+            if (!id) {
+                return res
+                    .status(400)
+                    .json(ResponseUtil.badRequest("ID is required"));
+            }
+
+            const product = await this.service.getAdminProductById(id);
+            return res
+                .status(200)
+                .json(ResponseUtil.success("Admin product fetched successfully", product));
+        } catch (error: any) {
+            const status = error.message === "Product not found" ? 404 : 400;
+            return res
+                .status(status)
+                .json(
+                    status === 404
+                        ? ResponseUtil.notFound(error.message)
+                        : ResponseUtil.badRequest(error.message)
+                );
+        }
+    };
+
+    adminUpdate = async (req: Request, res: Response) => {
+        try {
+            const id = this.getParam(req.params.id);
+            if (!id) {
+                return res
+                    .status(400)
+                    .json(ResponseUtil.badRequest("ID is required"));
+            }
+
+            const updated = await this.service.updateAdminProduct(id, req.body);
+            return res
+                .status(200)
+                .json(ResponseUtil.success("Product updated successfully by admin", updated));
+        } catch (error: any) {
+            const status = error.message === "Product not found" ? 404 : 400;
+            return res
+                .status(status)
+                .json(
+                    status === 404
+                        ? ResponseUtil.notFound(error.message)
+                        : ResponseUtil.badRequest(error.message)
+                );
+        }
+    };
+
+    adminUpdateStatus = async (req: Request, res: Response) => {
+        try {
+            const id = this.getParam(req.params.id);
+            if (!id) {
+                return res
+                    .status(400)
+                    .json(ResponseUtil.badRequest("ID is required"));
+            }
+
+            const updated = await this.service.updateProductStatusFlags(id, req.body);
+            return res
+                .status(200)
+                .json(ResponseUtil.success("Product status updated successfully", updated));
+        } catch (error: any) {
+            const status = error.message === "Product not found" ? 404 : 400;
+            return res
+                .status(status)
+                .json(
+                    status === 404
+                        ? ResponseUtil.notFound(error.message)
+                        : ResponseUtil.badRequest(error.message)
+                );
+        }
+    };
+
+    adminBulkStatus = async (req: Request, res: Response) => {
+        try {
+            const { productIds, isActive } = req.body;
+            const result = await this.service.bulkToggleStatus(productIds, isActive);
+            return res
+                .status(200)
+                .json(ResponseUtil.success("Bulk product status updated successfully", result));
+        } catch (error: any) {
+            return res
+                .status(400)
+                .json(ResponseUtil.badRequest(error.message));
+        }
+    };
 }

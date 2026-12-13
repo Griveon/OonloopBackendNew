@@ -1,3 +1,5 @@
+import type { AdminOrderBucket } from "./adminriderorders.interface.js";
+
 export type AdminOrderSortOrder =
     | "asc"
     | "desc";
@@ -13,6 +15,7 @@ export type AdminOrderSortBy =
 
 export interface IAdminOrderFilters {
     search?: string;
+    bucket?: AdminOrderBucket;
 
     status?: string;
     paymentStatus?: string;

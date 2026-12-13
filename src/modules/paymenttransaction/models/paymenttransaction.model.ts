@@ -31,13 +31,56 @@ const PaymentTransactionSchema: Schema<IPaymentTransactionDocument> =
 
             status: {
                 type: String,
-                enum: ["pending", "success", "failed", "cancelled"],
+                enum: ["pending", "authorized", "success", "failed", "cancelled"],
                 default: "pending",
                 index: true,
             },
 
-            externalPaymentId: String,
-            externalOrderId: String,
+            externalPaymentId: {
+                type: String,
+                trim: true,
+            },
+            externalOrderId: {
+                type: String,
+                trim: true,
+                index: true,
+            },
+
+            razorpayPaymentId: {
+                type: String,
+                trim: true,
+            },
+            razorpayOrderId: {
+                type: String,
+                trim: true,
+                index: true,
+            },
+            razorpayPaymentStatus: {
+                type: String,
+                trim: true,
+            },
+            razorpayPaymentMethod: {
+                type: String,
+                trim: true,
+            },
+            paymentCapturedAt: Date,
+            paymentAuthorizedAt: Date,
+            webhookEventId: {
+                type: String,
+                trim: true,
+            },
+            paymentFailureReason: {
+                type: String,
+                trim: true,
+            },
+            failureCode: {
+                type: String,
+                trim: true,
+            },
+            failureDescription: {
+                type: String,
+                trim: true,
+            },
 
             metadata: {
                 type: Schema.Types.Mixed,
@@ -53,6 +96,15 @@ const PaymentTransactionSchema: Schema<IPaymentTransactionDocument> =
         },
         { timestamps: true }
     );
+
+PaymentTransactionSchema.index({ "metadata.orderId": 1, createdAt: -1 });
+PaymentTransactionSchema.index(
+    { externalPaymentId: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { externalPaymentId: { $type: "string" } },
+    }
+);
 
 
 export const PaymentTransactionModel: Model<IPaymentTransactionDocument> =

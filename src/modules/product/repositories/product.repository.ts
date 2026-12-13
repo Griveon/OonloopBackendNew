@@ -449,4 +449,110 @@ export class ProductRepository {
 
         return { items, total, page, limit };
     }
+
+    async findByIdPopulated(id: string) {
+        const product: any = await ProductModel.findById(id)
+            .populate("vendorId", "firstName lastName email mobileNumber role")
+            .populate("category", "name additionalHandling isActive")
+            .populate("productCategory", "l1Category l2Category l3Category l4Category icon isActive")
+            .populate("unit")
+            .populate("variants.unit")
+            .populate("ribbon")
+            .populate("attributes.brand")
+            .populate("gst.gstRuleId")
+            .lean();
+
+        if (!product) {
+            return null;
+        }
+
+        const vendorUserId = product.vendorId?._id || product.vendorId;
+        let vendorProfile: any = null;
+        if (vendorUserId) {
+            vendorProfile = await VendorProfileModel.findOne({ user: vendorUserId })
+                .select("_id storeName storeLogo storeLocationAddress")
+                .lean();
+        }
+
+        return {
+            ...product,
+            vendorProfile,
+        };
+    }
+
+    async findAllForAdmin(
+        filter: any = {},
+        page = 1,
+        limit = 20,
+        sort: Record<string, 1 | -1> = { createdAt: -1 }
+    ) {
+        const skip = (page - 1) * limit;
+
+        const [items, total] = await Promise.all([
+            ProductModel.find(filter)
+                .sort(sort)
+                .skip(skip)
+                .limit(limit)
+                .populate("vendorId", "firstName lastName email mobileNumber role")
+                .populate("category", "name additionalHandling isActive")
+                .populate("productCategory", "l1Category l2Category l3Category l4Category icon isActive")
+                .populate("unit")
+                .populate("variants.unit")
+                .populate("ribbon")
+                .populate("attributes.brand")
+                .lean(),
+            ProductModel.countDocuments(filter),
+        ]);
+
+        const vendorUserIds = [
+            ...new Set(
+                items
+                    .map((item: any) =>
+                        (item.vendorId?._id || item.vendorId)?.toString()
+                    )
+                    .filter(Boolean)
+            ),
+        ];
+
+        const vendorProfiles =
+            vendorUserIds.length > 0
+                ? await VendorProfileModel.find({
+                      user: { $in: vendorUserIds },
+                  })
+                      .select("_id user storeName storeLogo")
+                      .lean()
+                : [];
+
+        const profileByUserId = new Map<string, any>(
+            vendorProfiles.map((vp: any) => [vp.user.toString(), vp])
+        );
+
+        const enrichedItems = items.map((item: any) => {
+            const vId = (item.vendorId?._id || item.vendorId)?.toString();
+            return {
+                ...item,
+                vendorProfile: vId ? profileByUserId.get(vId) || null : null,
+            };
+        });
+
+        return {
+            items: enrichedItems,
+            total,
+            page,
+            limit,
+        };
+    }
+
+    async bulkUpdateActiveStatus(productIds: string[], isActive: boolean) {
+        const result = await ProductModel.updateMany(
+            { _id: { $in: productIds } },
+            { $set: { isActive } }
+        );
+
+        return {
+            matchedCount: result.matchedCount,
+            modifiedCount: result.modifiedCount,
+            isActive,
+        };
+    }
 }

@@ -2,15 +2,14 @@ import { Document, Types } from "mongoose";
 
 export type PaymentStatus =
     | "pending"
+    | "authorized"
     | "success"
     | "failed"
     | "cancelled";
 
 export interface IPaymentTransaction {
-
-    
     paymentMethod: Types.ObjectId;
-    providerConnection: Types.ObjectId;
+    providerConnection?: Types.ObjectId;
 
     amount: number;
     currency: string;
@@ -19,6 +18,17 @@ export interface IPaymentTransaction {
 
     externalPaymentId?: string;
     externalOrderId?: string;
+
+    razorpayPaymentId?: string;
+    razorpayOrderId?: string;
+    razorpayPaymentStatus?: string;
+    razorpayPaymentMethod?: string;
+    paymentCapturedAt?: Date;
+    paymentAuthorizedAt?: Date;
+    webhookEventId?: string;
+    paymentFailureReason?: string;
+    failureCode?: string;
+    failureDescription?: string;
 
     metadata?: Record<string, any>;
 

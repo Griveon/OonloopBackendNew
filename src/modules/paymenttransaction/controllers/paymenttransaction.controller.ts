@@ -205,12 +205,50 @@ export class PaymentTransactionController {
         }
     };
 
+    confirmOrderPayment = async (req: Request, res: Response) => {
+        try {
+            const { transactionId, orderId } = req.body || {};
+            const paramOrderId = this.getParam(req.params.orderId);
+            const resolvedOrderId =
+                orderId ||
+                paramOrderId ||
+                (typeof req.query.orderId === "string" ? req.query.orderId : undefined);
+            const resolvedTransactionId =
+                transactionId ||
+                (typeof req.query.transactionId === "string"
+                    ? req.query.transactionId
+                    : undefined);
+
+            const result = await this.service.confirmOrderPaymentFromRazorpay({
+                ...(resolvedTransactionId
+                    ? { transactionId: resolvedTransactionId }
+                    : {}),
+                ...(resolvedOrderId ? { orderId: resolvedOrderId } : {}),
+                ...(req.user?.id ? { userId: req.user.id } : {}),
+            });
+
+            return res
+                .status(200)
+                .json(
+                    ResponseUtil.success(
+                        result?.message || "Payment status checked from Razorpay",
+                        result
+                    )
+                );
+        } catch (error: any) {
+            return res.status(400).json(ResponseUtil.badRequest(error.message));
+        }
+    };
+
     // Public Razorpay server-to-server callback. Do NOT put auth middleware on
     // this endpoint; security comes from x-razorpay-signature validation.
     razorpayWebhook = async (req: RazorpayWebhookRequest, res: Response) => {
         try {
             const signature = this.getHeaderValue(
                 req.headers["x-razorpay-signature"]
+            );
+            const eventIdHeader = this.getHeaderValue(
+                req.headers["x-razorpay-event-id"]
             );
 
             if (!signature) {
@@ -228,7 +266,8 @@ export class PaymentTransactionController {
             const result = await this.service.handleRazorpayWebhook(
                 req.body,
                 req.rawBody,
-                signature
+                signature,
+                eventIdHeader
             );
 
             return res.status(200).json(
@@ -237,14 +276,18 @@ export class PaymentTransactionController {
         } catch (error: any) {
             console.error("Razorpay webhook error:", error?.message || error);
 
-            const status = error?.message === "Invalid Razorpay webhook signature"
-                ? 400
-                : 500;
+            const msg = error?.message || "Webhook processing error";
+            const isClientValidationError =
+                msg === "Invalid Razorpay webhook signature" ||
+                msg === "Invalid Razorpay webhook request" ||
+                msg.includes("mismatch");
+
+            const status = isClientValidationError ? 400 : 500;
 
             return res.status(status).json(
                 status === 400
-                    ? ResponseUtil.badRequest(error.message)
-                    : ResponseUtil.serverError(error.message)
+                    ? ResponseUtil.badRequest(msg)
+                    : ResponseUtil.serverError(msg)
             );
         }
     };

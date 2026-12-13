@@ -8,6 +8,8 @@ import { recordOrderSales } from "./ordersales.service.js";
 import {
     AdminOrdersRepository,
 } from "../repository/adminorders.repository.js";
+import { CustomerOrderRepository } from "../repository/customerorders.repository.js";
+import { normalizeAdminOrderBucket } from "./adminriderorders.service.js";
 
 import type {
     AdminOrderSortBy,
@@ -138,6 +140,7 @@ const normalizeOrderAddress = (address: any) => {
 export class OrderService {
     private repo = new OrderRepository();
     private adminOrdersRepository = new AdminOrdersRepository();
+    private customerOrderRepository = new CustomerOrderRepository();
 
     async create(data: any) {
         if (!data) {
@@ -444,12 +447,19 @@ export class OrderService {
         limit = 10,
         filter: any = {}
     ) {
-        return await this.repo.findByUser(
-            userId,
-            page,
-            limit,
-            filter
-        );
+        const [ordersResult, shopStats] = await Promise.all([
+            this.repo.findByUser(userId, page, limit, filter),
+            this.customerOrderRepository.getCustomerShopOrderStats(userId, {
+                includeShopsList: false,
+            }),
+        ]);
+
+        return {
+            ...ordersResult,
+            totalShops: shopStats.totalShops,
+            totalShopOrders: shopStats.totalShopOrders,
+            shopsSummaryText: shopStats.displayText,
+        };
     }
 
     async getVendorParentOrders(
@@ -1017,6 +1027,16 @@ export class OrderService {
                 query.search,
             );
 
+        const rawBucket =
+            query.bucket ??
+            query.orderBucket ??
+            query.statusGroup;
+
+        const bucket =
+            rawBucket !== undefined && rawBucket !== ""
+                ? normalizeAdminOrderBucket(rawBucket)
+                : undefined;
+
 
         /**
          * ========================================================
@@ -1341,6 +1361,12 @@ export class OrderService {
             ...(search
                 ? {
                     search,
+                }
+                : {}),
+
+            ...(bucket
+                ? {
+                    bucket,
                 }
                 : {}),
 

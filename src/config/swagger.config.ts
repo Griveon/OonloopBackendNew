@@ -1,16 +1,17 @@
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import swaggerJsdoc from "swagger-jsdoc";
 import type { Options } from "swagger-jsdoc";
 
-const isSourceAvailable = fs.existsSync(
-    path.resolve(process.cwd(), "src/modules")
-);
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const resolvedModuleRoot = path.resolve(currentDir, "..").replace(/\\/g, "/");
+const isRunningFromSrc =
+    path.basename(resolvedModuleRoot) === "src" &&
+    fs.existsSync(path.resolve(resolvedModuleRoot, "modules"));
 
-const baseDir = path
-    .resolve(process.cwd(), isSourceAvailable ? "src" : "dist")
-    .replace(/\\/g, "/");
-const fileExt = isSourceAvailable ? "ts" : "js";
+const baseDir = resolvedModuleRoot;
+const fileExt = isRunningFromSrc ? "ts" : "js";
 
 export const swaggerOptions: Options = {
     definition: {
@@ -280,4 +281,11 @@ export const swaggerOptions: Options = {
     ],
 };
 
-export const swaggerSpec = swaggerJsdoc(swaggerOptions);
+export const swaggerSpec = (() => {
+    try {
+        return swaggerJsdoc(swaggerOptions);
+    } catch (error: any) {
+        console.warn("[Swagger] Failed to generate OpenAPI spec:", error?.message || error);
+        return { ...(swaggerOptions.definition || {}), paths: {} };
+    }
+})();

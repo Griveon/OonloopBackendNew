@@ -367,9 +367,27 @@ export class AdminOrdersRepository {
                                         this.calculateTotalItems(
                                             vendorOrder.items,
                                         ),
+
+                                    isCompleted:
+                                        vendorOrder.status === "delivered" ||
+                                        vendorOrder.deliveryStatus === "delivered",
+
+                                    orderBucket:
+                                        vendorOrder.status === "delivered" ||
+                                        vendorOrder.deliveryStatus === "delivered"
+                                            ? "successful"
+                                            : "pending",
                                 }),
                             ),
 
+
+                        isCompleted:
+                            parentOrder.status === "delivered",
+
+                        orderBucket:
+                            parentOrder.status === "delivered"
+                                ? "successful"
+                                : "pending",
 
                         /**
                          * Admin-friendly operational
@@ -451,8 +469,26 @@ export class AdminOrdersRepository {
                             this.calculateTotalItems(
                                 vendorOrder.items,
                             ),
+
+                        isCompleted:
+                            vendorOrder.status === "delivered" ||
+                            vendorOrder.deliveryStatus === "delivered",
+
+                        orderBucket:
+                            vendorOrder.status === "delivered" ||
+                            vendorOrder.deliveryStatus === "delivered"
+                                ? "successful"
+                                : "pending",
                     }),
                 ),
+
+            isCompleted:
+                parentOrder.status === "delivered",
+
+            orderBucket:
+                parentOrder.status === "delivered"
+                    ? "successful"
+                    : "pending",
 
             fulfillment:
                 this.buildFulfillmentSummary(
@@ -930,6 +966,18 @@ export class AdminOrdersRepository {
                         filters.status,
                     ),
             };
+        }
+
+        if (filters.bucket === "successful") {
+            query.$and = [
+                ...(Array.isArray(query.$and) ? query.$and : []),
+                { status: "delivered" },
+            ];
+        } else if (filters.bucket === "pending") {
+            query.$and = [
+                ...(Array.isArray(query.$and) ? query.$and : []),
+                { status: { $ne: "delivered" } },
+            ];
         }
 
 

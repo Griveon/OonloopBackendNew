@@ -95,4 +95,22 @@ export class CustomerOrderService {
             },
         };
     }
+
+    async getCustomerShopOrderStats(
+        userId: string,
+        options?: {
+            includeCancelled?: boolean | undefined;
+            includePending?: boolean | undefined;
+            limit?: number | undefined;
+        }
+    ) {
+        if (!userId) {
+            throw new Error("userId is required");
+        }
+
+        return await this.repo.getCustomerShopOrderStats(userId, {
+            ...options,
+            includeShopsList: true,
+        });
+    }
 }

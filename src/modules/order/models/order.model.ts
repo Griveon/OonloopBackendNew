@@ -415,6 +415,37 @@ const orderSchema = new Schema<IOrderDocument>(
             trim: true,
         },
 
+        razorpayPaymentId: {
+            type: String,
+            trim: true,
+            index: true,
+        },
+
+        razorpayOrderId: {
+            type: String,
+            trim: true,
+            index: true,
+        },
+
+        paymentCapturedAt: {
+            type: Date,
+        },
+
+        razorpayPaymentMethod: {
+            type: String,
+            trim: true,
+        },
+
+        webhookEventId: {
+            type: String,
+            trim: true,
+        },
+
+        paymentFailureReason: {
+            type: String,
+            trim: true,
+        },
+
         notes: {
             type: String,
             trim: true,

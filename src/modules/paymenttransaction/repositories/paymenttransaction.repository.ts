@@ -1,11 +1,34 @@
+import mongoose from "mongoose";
 import { PaymentTransactionModel } from "../models/paymenttransaction.model.js";
+import { RazorpayWebhookEventModel } from "../models/razorpay-webhook-event.model.js";
 import type { IPaymentTransaction } from "../interfaces/paymenttransaction.interface.js";
+import type { WebhookProcessingStatus } from "../interfaces/razorpay-webhook-event.interface.js";
 import { OrderModel } from "../../order/models/order.model.js";
 import { OrderVendorModel } from "../../vendororder/models/vendororder.model.js";
 import { PersonalShopperBookingModel } from "../../personalshopper/models/personalshopper.model.js";
 import { PreorderOrderModel } from "../../preorder/models/preorderorder.model.js";
 import { BuyForMeRequestModel } from "../../buyforme/models/buyforme.model.js";
 import { ManualDeliveryModel } from "../../manualdelivery/models/manualdelivery.model.js";
+
+export interface PaymentCaptureMetadata {
+    razorpayPaymentId?: string;
+    razorpayOrderId?: string;
+    razorpayPaymentStatus?: string;
+    razorpayPaymentMethod?: string;
+    paymentCapturedAt?: Date;
+    webhookEventId?: string;
+}
+
+export interface PaymentFailureMetadata {
+    razorpayPaymentId?: string;
+    razorpayOrderId?: string;
+    razorpayPaymentStatus?: string;
+    razorpayPaymentMethod?: string;
+    failureCode?: string;
+    failureDescription?: string;
+    paymentFailureReason?: string;
+    webhookEventId?: string;
+}
 
 export class PaymentTransactionRepository {
     async create(data: Partial<IPaymentTransaction>) {
@@ -26,9 +49,45 @@ export class PaymentTransactionRepository {
 
     async findByExternalOrderId(externalOrderId: string) {
         return await PaymentTransactionModel.findOne({
-            externalOrderId,
+            $or: [
+                { externalOrderId },
+                { razorpayOrderId: externalOrderId },
+            ],
+            isActive: true,
+        }).sort({ createdAt: -1 });
+    }
+
+    async findByExternalPaymentId(externalPaymentId: string) {
+        return await PaymentTransactionModel.findOne({
+            $or: [
+                { externalPaymentId },
+                { razorpayPaymentId: externalPaymentId },
+            ],
             isActive: true,
         });
+    }
+
+    async findByOrderId(orderId: string) {
+        return await PaymentTransactionModel.find({
+            "metadata.orderId": orderId,
+            isActive: true,
+        }).sort({ createdAt: -1 });
+    }
+
+    async findLatestByOrderId(orderId: string) {
+        return await PaymentTransactionModel.findOne({
+            "metadata.orderId": orderId,
+            isActive: true,
+        }).sort({ createdAt: -1 });
+    }
+
+    async hasSuccessfulTransactionForOrder(orderId: string): Promise<boolean> {
+        const count = await PaymentTransactionModel.countDocuments({
+            "metadata.orderId": orderId,
+            status: "success",
+            isActive: true,
+        });
+        return count > 0;
     }
 
     async findOrderById(id: string) {
@@ -46,14 +105,33 @@ export class PaymentTransactionRepository {
         );
     }
 
-    async markSuccess(id: string, externalPaymentId?: string) {
+    async markSuccess(
+        id: string,
+        externalPaymentId?: string,
+        captureMeta?: PaymentCaptureMetadata,
+        session?: mongoose.ClientSession
+    ) {
+        const now = captureMeta?.paymentCapturedAt || new Date();
         const update: any = {
             status: "success",
-            paidAt: new Date(),
+            paidAt: now,
+            paymentCapturedAt: now,
+            razorpayPaymentStatus: captureMeta?.razorpayPaymentStatus || "captured",
         };
 
-        if (externalPaymentId) {
-            update.externalPaymentId = externalPaymentId;
+        const paymentId = captureMeta?.razorpayPaymentId || externalPaymentId;
+        if (paymentId) {
+            update.externalPaymentId = paymentId;
+            update.razorpayPaymentId = paymentId;
+        }
+        if (captureMeta?.razorpayOrderId) {
+            update.razorpayOrderId = captureMeta.razorpayOrderId;
+        }
+        if (captureMeta?.razorpayPaymentMethod) {
+            update.razorpayPaymentMethod = captureMeta.razorpayPaymentMethod;
+        }
+        if (captureMeta?.webhookEventId) {
+            update.webhookEventId = captureMeta.webhookEventId;
         }
 
         const updated = await PaymentTransactionModel.findOneAndUpdate(
@@ -64,9 +142,14 @@ export class PaymentTransactionRepository {
             },
             {
                 $set: update,
-                $unset: { failedAt: 1 },
+                $unset: {
+                    failedAt: 1,
+                    paymentFailureReason: 1,
+                    failureCode: 1,
+                    failureDescription: 1,
+                },
             },
-            { new: true }
+            { new: true, ...(session ? { session } : {}) }
         );
 
         // Keep the old method contract: return the transaction even when it was
@@ -74,19 +157,122 @@ export class PaymentTransactionRepository {
         return updated || await this.findById(id);
     }
 
-    async markFailed(id: string) {
+    async markAuthorized(
+        id: string,
+        externalPaymentId?: string,
+        meta?: {
+            razorpayOrderId?: string;
+            razorpayPaymentMethod?: string;
+            webhookEventId?: string;
+        }
+    ) {
+        const update: any = {
+            status: "authorized",
+            razorpayPaymentStatus: "authorized",
+            paymentAuthorizedAt: new Date(),
+        };
+
+        if (externalPaymentId) {
+            update.externalPaymentId = externalPaymentId;
+            update.razorpayPaymentId = externalPaymentId;
+        }
+        if (meta?.razorpayOrderId) {
+            update.razorpayOrderId = meta.razorpayOrderId;
+        }
+        if (meta?.razorpayPaymentMethod) {
+            update.razorpayPaymentMethod = meta.razorpayPaymentMethod;
+        }
+        if (meta?.webhookEventId) {
+            update.webhookEventId = meta.webhookEventId;
+        }
+
+        const updated = await PaymentTransactionModel.findOneAndUpdate(
+            {
+                _id: id,
+                isActive: true,
+                status: { $nin: ["success", "failed"] },
+            },
+            { $set: update },
+            { new: true }
+        );
+
+        return updated || await this.findById(id);
+    }
+
+    async markPendingSync(
+        id: string,
+        meta?: {
+            razorpayPaymentId?: string;
+            razorpayOrderId?: string;
+            razorpayPaymentStatus?: string;
+            razorpayPaymentMethod?: string;
+            webhookEventId?: string;
+        }
+    ) {
+        const update: any = {};
+        if (meta?.razorpayPaymentId) {
+            update.externalPaymentId = meta.razorpayPaymentId;
+            update.razorpayPaymentId = meta.razorpayPaymentId;
+        }
+        if (meta?.razorpayOrderId) update.razorpayOrderId = meta.razorpayOrderId;
+        if (meta?.razorpayPaymentStatus) update.razorpayPaymentStatus = meta.razorpayPaymentStatus;
+        if (meta?.razorpayPaymentMethod) update.razorpayPaymentMethod = meta.razorpayPaymentMethod;
+        if (meta?.webhookEventId) update.webhookEventId = meta.webhookEventId;
+
+        if (Object.keys(update).length === 0) {
+            return await this.findById(id);
+        }
+
+        const updated = await PaymentTransactionModel.findOneAndUpdate(
+            {
+                _id: id,
+                isActive: true,
+                status: { $nin: ["success", "authorized", "failed"] },
+            },
+            { $set: update },
+            { new: true }
+        );
+
+        return updated || await this.findById(id);
+    }
+
+    async markFailed(id: string, failureMeta?: PaymentFailureMetadata) {
+        const update: any = {
+            status: "failed",
+            failedAt: new Date(),
+            razorpayPaymentStatus: failureMeta?.razorpayPaymentStatus || "failed",
+        };
+
+        if (failureMeta?.razorpayPaymentId) {
+            update.externalPaymentId = failureMeta.razorpayPaymentId;
+            update.razorpayPaymentId = failureMeta.razorpayPaymentId;
+        }
+        if (failureMeta?.razorpayOrderId) {
+            update.razorpayOrderId = failureMeta.razorpayOrderId;
+        }
+        if (failureMeta?.razorpayPaymentMethod) {
+            update.razorpayPaymentMethod = failureMeta.razorpayPaymentMethod;
+        }
+        if (failureMeta?.failureCode) {
+            update.failureCode = failureMeta.failureCode;
+        }
+        if (failureMeta?.failureDescription) {
+            update.failureDescription = failureMeta.failureDescription;
+        }
+        if (failureMeta?.paymentFailureReason) {
+            update.paymentFailureReason = failureMeta.paymentFailureReason;
+        }
+        if (failureMeta?.webhookEventId) {
+            update.webhookEventId = failureMeta.webhookEventId;
+        }
+
         const updated = await PaymentTransactionModel.findOneAndUpdate(
             {
                 _id: id,
                 isActive: true,
                 status: { $ne: "success" },
             },
-            {
-                $set: {
-                    status: "failed",
-                    failedAt: new Date(),
-                },
-            },
+            { $set: update },
             { new: true }
         );
 
@@ -107,8 +293,33 @@ export class PaymentTransactionRepository {
         return updated || await this.findById(id);
     }
 
-    async markOrderPaid(orderId: string, transactionId: string) {
-        const paidAt = new Date();
+    async markOrderPaid(
+        orderId: string,
+        transactionId: string,
+        captureMeta?: PaymentCaptureMetadata,
+        session?: mongoose.ClientSession
+    ) {
+        const paidAt = captureMeta?.paymentCapturedAt || new Date();
+
+        const orderSet: any = {
+            paymentTransaction: transactionId,
+            paymentStatus: "success",
+            status: "placed",
+            paymentCapturedAt: paidAt,
+            updatedAt: paidAt,
+        };
+        if (captureMeta?.razorpayPaymentId) {
+            orderSet.razorpayPaymentId = captureMeta.razorpayPaymentId;
+        }
+        if (captureMeta?.razorpayOrderId) {
+            orderSet.razorpayOrderId = captureMeta.razorpayOrderId;
+        }
+        if (captureMeta?.razorpayPaymentMethod) {
+            orderSet.razorpayPaymentMethod = captureMeta.razorpayPaymentMethod;
+        }
+        if (captureMeta?.webhookEventId) {
+            orderSet.webhookEventId = captureMeta.webhookEventId;
+        }
 
         // Update the parent order only once. This prevents duplicate tracking
         // entries when mobile verification and Razorpay webhook arrive together.
@@ -119,12 +330,8 @@ export class PaymentTransactionRepository {
                 paymentStatus: { $ne: "success" },
             },
             {
-                $set: {
-                    paymentTransaction: transactionId,
-                    paymentStatus: "success",
-                    status: "placed",
-                    updatedAt: paidAt,
-                },
+                $set: orderSet,
+                $unset: { paymentFailureReason: 1 },
                 $push: {
                     trackingHistory: {
                         title: "Payment successful",
@@ -135,7 +342,7 @@ export class PaymentTransactionRepository {
                     },
                 },
             },
-            { new: true }
+            { new: true, ...(session ? { session } : {}) }
         );
 
         // Same idempotent protection for vendor orders.
@@ -161,13 +368,156 @@ export class PaymentTransactionRepository {
                         updatedAt: paidAt,
                     },
                 },
-            }
+            },
+            session ? { session } : undefined
         );
 
         return {
             order: updatedOrder || await this.findOrderById(orderId),
             paymentStatusChanged: Boolean(updatedOrder),
         };
+    }
+
+    async recordOrderPaymentFailure(orderId: string, reason: string, webhookEventId?: string) {
+        const update: any = {
+            paymentFailureReason: reason,
+        };
+        if (webhookEventId) {
+            update.webhookEventId = webhookEventId;
+        }
+        return await OrderModel.findOneAndUpdate(
+            {
+                _id: orderId,
+                isActive: true,
+                paymentStatus: { $ne: "success" },
+            },
+            { $set: update },
+            { new: true }
+        );
+    }
+
+    // ----- Razorpay Webhook Event Idempotency -----
+    async claimWebhookEvent(params: {
+        eventId: string;
+        eventType: string;
+        paymentId?: string;
+        razorpayOrderId?: string;
+        payload?: Record<string, any>;
+    }): Promise<{
+        claimed: boolean;
+        alreadyProcessed: boolean;
+        inProgress: boolean;
+        eventDoc: any;
+    }> {
+        try {
+            const created = await RazorpayWebhookEventModel.create({
+                eventId: params.eventId,
+                eventType: params.eventType,
+                ...(params.paymentId ? { paymentId: params.paymentId } : {}),
+                ...(params.razorpayOrderId ? { razorpayOrderId: params.razorpayOrderId } : {}),
+                ...(params.payload ? { payload: params.payload } : {}),
+                processingStatus: "processing",
+                attempts: 1,
+            });
+            return {
+                claimed: true,
+                alreadyProcessed: false,
+                inProgress: false,
+                eventDoc: created,
+            };
+        } catch (err: any) {
+            if (err?.code !== 11000) {
+                throw err;
+            }
+        }
+
+        const existing = await RazorpayWebhookEventModel.findOne({
+            eventId: params.eventId,
+        });
+
+        if (!existing) {
+            return {
+                claimed: false,
+                alreadyProcessed: false,
+                inProgress: true,
+                eventDoc: null,
+            };
+        }
+
+        if (
+            existing.processingStatus === "processed" ||
+            existing.processingStatus === "ignored"
+        ) {
+            return {
+                claimed: false,
+                alreadyProcessed: true,
+                inProgress: false,
+                eventDoc: existing,
+            };
+        }
+
+        if (existing.processingStatus === "failed") {
+            const retried = await RazorpayWebhookEventModel.findOneAndUpdate(
+                {
+                    eventId: params.eventId,
+                    processingStatus: "failed",
+                },
+                {
+                    $set: {
+                        processingStatus: "processing",
+                        ...(params.payload ? { payload: params.payload } : {}),
+                    },
+                    $inc: { attempts: 1 },
+                    $unset: { errorMessage: 1 },
+                },
+                { new: true }
+            );
+            if (retried) {
+                return {
+                    claimed: true,
+                    alreadyProcessed: false,
+                    inProgress: false,
+                    eventDoc: retried,
+                };
+            }
+        }
+
+        return {
+            claimed: false,
+            alreadyProcessed: false,
+            inProgress: true,
+            eventDoc: existing,
+        };
+    }
+
+    async finalizeWebhookEvent(
+        eventId: string,
+        status: Extract<WebhookProcessingStatus, "processed" | "ignored" | "failed">,
+        details?: {
+            transactionId?: string;
+            internalOrderId?: string;
+            paymentId?: string;
+            razorpayOrderId?: string;
+            errorMessage?: string;
+        }
+    ) {
+        const setFields: any = {
+            processingStatus: status,
+        };
+        if (status === "processed" || status === "ignored") {
+            setFields.processedAt = new Date();
+        }
+        if (details?.transactionId) setFields.transactionId = details.transactionId;
+        if (details?.internalOrderId) setFields.internalOrderId = details.internalOrderId;
+        if (details?.paymentId) setFields.paymentId = details.paymentId;
+        if (details?.razorpayOrderId) setFields.razorpayOrderId = details.razorpayOrderId;
+        if (details?.errorMessage) setFields.errorMessage = details.errorMessage;
+
+        return await RazorpayWebhookEventModel.findOneAndUpdate(
+            { eventId },
+            { $set: setFields },
+            { new: true }
+        );
     }
 
     async markOrderFailed(orderId: string) {

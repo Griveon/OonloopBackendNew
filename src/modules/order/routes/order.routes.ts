@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { authMiddleware } from "../../../middlewares/authmiddleware/auth.middleware.js";
+import { adminMiddleware } from "../../../middlewares/authmiddleware/admin.middleware.js";
 
 import { OrderController } from "../controllers/order.controller.js";
 import { OrderSummuryController } from "../controllers/ordersummury.controller.js";
@@ -7,6 +8,8 @@ import { UserOrdersController } from "../controllers/userorders.controller.js";
 import { VendorOrderController } from "../controllers/vendororders.controller.js";
 import { DriverOrderController } from "../controllers/driverorders.controller.js";
 import { CustomerOrderController } from "../controllers/customerorders.controller.js";
+import { AdminOrderStatusController } from "../controllers/adminorderstatus.controller.js";
+import { AdminRiderOrdersController } from "../controllers/adminriderorders.controller.js";
 
 const orderRoutes = Router();
 
@@ -16,6 +19,8 @@ const userOrdersController = new UserOrdersController();
 const vendorOrdersController = new VendorOrderController();
 const driverOrderController = new DriverOrderController();
 const customerOrderController = new CustomerOrderController();
+const adminOrderStatusController = new AdminOrderStatusController();
+const adminRiderOrdersController = new AdminRiderOrdersController();
 
 /**
  * Parent Order APIs
@@ -353,6 +358,51 @@ orderRoutes.get(
 
 /**
  * @swagger
+ * /api/v1/customerorder/shop-stats:
+ *   get:
+ *     summary: Get total number of distinct shops a customer has ordered from
+ *     description: >
+ *       Returns the count of distinct shops (`totalShops`), total shop orders (`totalShopOrders`),
+ *       friendly display message (`displayText`, e.g., "You ordered from 3 shops"), and per-shop breakdown
+ *       for the authenticated customer. Excludes unpaid pending and cancelled orders by default.
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: includeCancelled
+ *         required: false
+ *         schema: { type: boolean, default: false }
+ *         description: Include cancelled orders in shop count
+ *       - in: query
+ *         name: includePending
+ *         required: false
+ *         schema: { type: boolean, default: false }
+ *         description: Include unpaid pending orders in shop count
+ *       - in: query
+ *         name: limit
+ *         required: false
+ *         schema: { type: integer, default: 50 }
+ *         description: Maximum number of shop breakdown items to return
+ *     responses:
+ *       200:
+ *         description: Customer shop order stats fetched successfully
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ */
+orderRoutes.get(
+    "/shop-stats",
+    authMiddleware,
+    customerOrderController.getCustomerShopOrderStats
+);
+
+/**
+ * @swagger
  * /api/v1/customerorder/customer-delivery-otp/{orderId}:
  *   get:
  *     summary: Get customer delivery OTP
@@ -549,6 +599,11 @@ orderRoutes.put(
  *         required: false
  *         schema: { type: string }
  *       - in: query
+ *         name: bucket
+ *         required: false
+ *         description: High-level completion bucket filter (pending = all non-delivered orders keeping their own status, completed/successful = delivered)
+ *         schema: { type: string, enum: [all, pending, completed, successful] }
+ *       - in: query
  *         name: paymentStatus
  *         required: false
  *         schema: { type: string, enum: [pending, success, failed, refunded] }
@@ -617,6 +672,555 @@ orderRoutes.get(
     "/admin/orders",
     authMiddleware,
     controller.getAdminOrders,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/rider-orders:
+ *   get:
+ *     summary: Get all rider-view operational orders for Admin Order Page
+ *     description: >
+ *       Returns all operational delivery orders (OrderVendor records across all riders and unassigned pool)
+ *       with full rider-app enrichment (vendorProfile, driver + driver user, customer, items + variantDetails,
+ *       pickup/customer verification state, and tracking history).
+ *       Supports `bucket=pending` (every non-completed order while preserving its own status) and
+ *       `bucket=completed` / `bucket=successful` (delivered orders), plus `riderTab` (`all`, `available`,
+ *       `active`, `completed`), `driverId`, `hasDriver`, `vendorId`, and granular status filters.
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - $ref: "#/components/parameters/LimitParam"
+ *       - $ref: "#/components/parameters/SearchParam"
+ *       - in: query
+ *         name: bucket
+ *         required: false
+ *         description: >
+ *           High-level bucket: `pending` (all non-delivered orders keeping their own granular status),
+ *           `completed` or `successful` (delivered orders), or `all`.
+ *         schema: { type: string, enum: [all, pending, completed, successful], default: all }
+ *       - in: query
+ *         name: riderTab
+ *         required: false
+ *         description: Optional rider-style tab (`all`, `available`, `active`, `completed`).
+ *         schema: { type: string, enum: [all, available, active, completed], default: all }
+ *       - in: query
+ *         name: excludeCancelled
+ *         required: false
+ *         description: When `bucket=pending`, optionally exclude cancelled/returned orders (`false` by default).
+ *         schema: { type: boolean, default: false }
+ *       - in: query
+ *         name: includeInactive
+ *         required: false
+ *         schema: { type: boolean, default: false }
+ *       - in: query
+ *         name: driverId
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: hasDriver
+ *         required: false
+ *         schema: { type: boolean }
+ *       - in: query
+ *         name: vendorId
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: userId
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: status
+ *         required: false
+ *         description: Comma-separated vendor order statuses
+ *         schema: { type: string }
+ *       - in: query
+ *         name: sellerStatus
+ *         required: false
+ *         description: Comma-separated seller statuses
+ *         schema: { type: string }
+ *       - in: query
+ *         name: deliveryStatus
+ *         required: false
+ *         description: Comma-separated delivery statuses
+ *         schema: { type: string }
+ *       - in: query
+ *         name: paymentStatus
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: paymentMode
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: vendorType
+ *         required: false
+ *         schema: { type: string, enum: [system, custom] }
+ *       - in: query
+ *         name: fromDate
+ *         required: false
+ *         schema: { type: string, format: date-time }
+ *       - in: query
+ *         name: toDate
+ *         required: false
+ *         schema: { type: string, format: date-time }
+ *       - in: query
+ *         name: sortBy
+ *         required: false
+ *         schema: { type: string, enum: [createdAt, updatedAt, deliveredAt, totalAmount], default: createdAt }
+ *       - in: query
+ *         name: sortOrder
+ *         required: false
+ *         schema: { type: string, enum: [asc, desc], default: desc }
+ *     responses:
+ *       200:
+ *         description: Admin rider-view orders fetched successfully
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.get(
+    "/admin/rider-orders",
+    authMiddleware,
+    adminMiddleware,
+    adminRiderOrdersController.getRiderOrders,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/rider-orders/download:
+ *   get:
+ *     summary: Download Admin rider-view order data (XLSX, CSV, or JSON) with date range defaulting to today
+ *     description: >
+ *       Exports operational rider-view delivery orders (`view=rider` by default, overrideable to `parent`).
+ *       When `fromDate` and `toDate` are omitted, defaults to today's date range in the configured business
+ *       timezone (IST +05:30 by default). Supports `format=xlsx` (default), `csv`, or `json`, plus all
+ *       `bucket`, `status`, `deliveryStatus`, `paymentStatus`, `paymentMode`, `driverId`, `vendorId`, and `search` filters.
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: fromDate
+ *         required: false
+ *         description: Start date (`YYYY-MM-DD`, `MM/DD/YYYY`, or ISO datetime). Defaults to today.
+ *         schema: { type: string }
+ *       - in: query
+ *         name: toDate
+ *         required: false
+ *         description: End date (`YYYY-MM-DD`, `MM/DD/YYYY`, or ISO datetime). Defaults to today.
+ *         schema: { type: string }
+ *       - in: query
+ *         name: format
+ *         required: false
+ *         schema: { type: string, enum: [xlsx, csv, json], default: xlsx }
+ *       - in: query
+ *         name: view
+ *         required: false
+ *         schema: { type: string, enum: [rider, parent], default: rider }
+ *       - in: query
+ *         name: bucket
+ *         required: false
+ *         schema: { type: string, enum: [all, pending, completed, successful], default: all }
+ *       - in: query
+ *         name: excludeCancelled
+ *         required: false
+ *         schema: { type: boolean, default: false }
+ *       - in: query
+ *         name: driverId
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: hasDriver
+ *         required: false
+ *         schema: { type: boolean }
+ *       - in: query
+ *         name: vendorId
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: status
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: deliveryStatus
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: paymentStatus
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: paymentMode
+ *         required: false
+ *         schema: { type: string }
+ *       - $ref: "#/components/parameters/SearchParam"
+ *     responses:
+ *       200:
+ *         description: Order data exported successfully (XLSX/CSV binary download or JSON when format=json)
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.get(
+    "/admin/rider-orders/download",
+    authMiddleware,
+    adminMiddleware,
+    adminRiderOrdersController.downloadRiderOrders,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/rider-orders/{vendorOrderId}:
+ *   get:
+ *     summary: Get single rider-view order detail for Admin
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: vendorOrderId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Admin rider-view order details fetched successfully
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ *       404:
+ *         $ref: "#/components/responses/NotFound"
+ */
+orderRoutes.get(
+    "/admin/rider-orders/:vendorOrderId",
+    authMiddleware,
+    adminMiddleware,
+    adminRiderOrdersController.getRiderOrderById,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/rider-orders/{vendorOrderId}/assign-driver:
+ *   put:
+ *     summary: Admin assigns, reassigns, or unassigns a rider on an operational order
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: vendorOrderId
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               driverId: { type: string, nullable: true }
+ *               unassign: { type: boolean, default: false }
+ *               resetDeliveryStatus: { type: boolean, default: false }
+ *               remark: { type: string }
+ *     responses:
+ *       200:
+ *         description: Rider assignment updated successfully
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.put(
+    "/admin/rider-orders/:vendorOrderId/assign-driver",
+    authMiddleware,
+    adminMiddleware,
+    adminRiderOrdersController.assignDriver,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/drivers:
+ *   get:
+ *     summary: List riders/drivers with user details for Admin Order Page filter and assignment
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/PageParam"
+ *       - $ref: "#/components/parameters/LimitParam"
+ *       - $ref: "#/components/parameters/SearchParam"
+ *       - in: query
+ *         name: isOnline
+ *         required: false
+ *         schema: { type: boolean }
+ *       - in: query
+ *         name: isVerified
+ *         required: false
+ *         schema: { type: boolean }
+ *       - in: query
+ *         name: profileStatus
+ *         required: false
+ *         schema: { type: string, enum: [pending, approved, rejected, suspended] }
+ *     responses:
+ *       200:
+ *         description: Drivers fetched successfully
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.get(
+    "/admin/drivers",
+    authMiddleware,
+    adminMiddleware,
+    adminRiderOrdersController.getDrivers,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/status-options:
+ *   get:
+ *     summary: Get all valid parent, vendor, seller, delivery, and payment status enums for Admin
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Order status options fetched
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.get(
+    "/admin/status-options",
+    authMiddleware,
+    adminMiddleware,
+    adminOrderStatusController.getStatusOptions,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/orders/download:
+ *   get:
+ *     summary: Download Admin order data (XLSX, CSV, or JSON) with date range defaulting to today
+ *     description: >
+ *       Exports admin order records (`view=parent` by default, or `view=rider` for operational rider rows).
+ *       When `fromDate` and `toDate` are omitted, defaults to today's date range in the configured business
+ *       timezone (IST +05:30 by default). Supports `format=xlsx` (default), `csv`, or `json`.
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: fromDate
+ *         required: false
+ *         description: Start date (`YYYY-MM-DD`, `MM/DD/YYYY`, or ISO datetime). Defaults to today.
+ *         schema: { type: string }
+ *       - in: query
+ *         name: toDate
+ *         required: false
+ *         description: End date (`YYYY-MM-DD`, `MM/DD/YYYY`, or ISO datetime). Defaults to today.
+ *         schema: { type: string }
+ *       - in: query
+ *         name: format
+ *         required: false
+ *         schema: { type: string, enum: [xlsx, csv, json], default: xlsx }
+ *       - in: query
+ *         name: view
+ *         required: false
+ *         schema: { type: string, enum: [parent, rider], default: parent }
+ *       - in: query
+ *         name: bucket
+ *         required: false
+ *         schema: { type: string, enum: [all, pending, completed, successful], default: all }
+ *       - in: query
+ *         name: excludeCancelled
+ *         required: false
+ *         schema: { type: boolean, default: false }
+ *       - in: query
+ *         name: status
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: paymentStatus
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: paymentMode
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: orderType
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: vendorId
+ *         required: false
+ *         schema: { type: string }
+ *       - in: query
+ *         name: driverId
+ *         required: false
+ *         schema: { type: string }
+ *       - $ref: "#/components/parameters/SearchParam"
+ *     responses:
+ *       200:
+ *         description: Order data exported successfully (XLSX/CSV binary download or JSON when format=json)
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.get(
+    "/admin/orders/download",
+    authMiddleware,
+    adminMiddleware,
+    adminRiderOrdersController.downloadOrders,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/orders/{id}:
+ *   get:
+ *     summary: Get full Admin parent order details by ID
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - $ref: "#/components/parameters/IdPathParam"
+ *     responses:
+ *       200:
+ *         description: Admin order details fetched successfully
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.get(
+    "/admin/orders/:id",
+    authMiddleware,
+    adminMiddleware,
+    controller.getAdminOrderById,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/orders/{orderId}/status:
+ *   put:
+ *     summary: Admin updates parent order status or payment status
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               status: { type: string }
+ *               paymentStatus: { type: string, enum: [pending, success, failed, refunded] }
+ *               remark: { type: string }
+ *     responses:
+ *       200:
+ *         description: Parent order status updated
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.put(
+    "/admin/orders/:orderId/status",
+    authMiddleware,
+    adminMiddleware,
+    adminOrderStatusController.updateParentOrderStatus,
+);
+
+/**
+ * @swagger
+ * /api/v1/adminorders/admin/vendor-orders/{vendorOrderId}/status:
+ *   put:
+ *     summary: Admin updates operational vendor/rider order status (status, sellerStatus, deliveryStatus, paymentStatus)
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: vendorOrderId
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               status: { type: string }
+ *               sellerStatus: { type: string }
+ *               deliveryStatus: { type: string }
+ *               paymentStatus: { type: string, enum: [pending, success, failed, refunded] }
+ *               remark: { type: string }
+ *     responses:
+ *       200:
+ *         description: Vendor order status updated
+ *         content:
+ *           application/json:
+ *             schema: { $ref: "#/components/schemas/ApiSuccessResponse" }
+ *       400:
+ *         $ref: "#/components/responses/BadRequest"
+ *       401:
+ *         $ref: "#/components/responses/Unauthorized"
+ *       403:
+ *         $ref: "#/components/responses/Forbidden"
+ */
+orderRoutes.put(
+    "/admin/vendor-orders/:vendorOrderId/status",
+    authMiddleware,
+    adminMiddleware,
+    adminOrderStatusController.updateVendorOrderStatus,
 );
 
 /**

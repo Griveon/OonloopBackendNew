@@ -146,6 +146,13 @@ export interface IOrder {
     cancellationReason?: string;
     failureReason?: string;
 
+    razorpayPaymentId?: string;
+    razorpayOrderId?: string;
+    paymentCapturedAt?: Date;
+    razorpayPaymentMethod?: string;
+    webhookEventId?: string;
+    paymentFailureReason?: string;
+
     notes?: string;
 
     isActive: boolean;
